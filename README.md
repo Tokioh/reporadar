@@ -1,32 +1,30 @@
-# React + TypeScript + Vite
+# RepoRadar — Semantic GitHub Repository Discovery
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Built live in 90 minutes for **Supabase Builder Day Manta**.
 
-Currently, two official plugins are available:
+Describe the architecture, stack, or problem you want to solve in plain language and discover the closest GitHub repositories ranked by real **`pgvector` cosine similarity**, visualized on an interactive **Vector Proximity Radar**.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Powered by 4 Core Supabase Features
 
-## React Compiler
+1. **Postgres + `pgvector` (HNSW Index & RPCs):**
+   - Stores 384-dimensional embeddings alongside GitHub metadata, topics, and stars.
+   - `match_repositories` RPC runs hybrid semantic + SQL filtering (language, min stars, similarity threshold).
+   - `find_similar_repositories` RPC enables instant **Repo-to-Repo** similarity discovery.
+   - Strict **Row Level Security (RLS)** on every public table (`repositories`, `saved_repositories`, `repo_upvotes`, `search_logs`).
+2. **Supabase Edge Functions + Native AI (`Supabase.ai.Session('gte-small')`):**
+   - `semantic-search`: embeds natural-language queries natively in Edge Runtime (zero external AI API keys required) and queries `pgvector`.
+   - `index-repo`: fetches live metadata + README excerpts from the GitHub API, computes embeddings on the fly, and upserts into Postgres.
+   - `seed-repos`: populates 36 real open-source repositories with native 384d embeddings.
+3. **Supabase Auth:**
+   - 1-click Anonymous Guest sessions + Email/Password sign-in so developers can save personal collections and upvote repositories protected by `auth.uid()` RLS policies.
+4. **Supabase Realtime (Presence + Postgres Changes):**
+   - Live count of developers exploring RepoRadar (`Presence`).
+   - Live stream of semantic searches (`search_logs`), newly indexed repositories (`repositories`), and real-time upvote counters.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Local Development
 
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+bun install
+cp .env.example .env.local
+bun dev
 ```
-
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.

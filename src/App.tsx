@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { User } from '@supabase/supabase-js'
 import {
   AlertTriangle,
+  ArrowUpDown,
   Bookmark,
   Check,
   Cpu,
@@ -33,6 +34,7 @@ import type {
   SearchLog,
   SearchMode,
   SearchTelemetry,
+  SortBy,
 } from './types'
 import { VectorRadar } from './components/VectorRadar'
 import { RepoCard } from './components/RepoCard'
@@ -93,10 +95,47 @@ function isSearchMode(value: string | null): value is SearchMode {
   return value === 'hybrid' || value === 'semantic' || value === 'keyword'
 }
 
+function isSortBy(value: string | null): value is SortBy {
+  return (
+    value === 'relevance' ||
+    value === 'stars_desc' ||
+    value === 'stars_asc' ||
+    value === 'forks_desc' ||
+    value === 'upvotes_desc' ||
+    value === 'newest' ||
+    value === 'name_asc'
+  )
+}
+
+function sortRepositories<T extends Repository>(list: T[], sortBy: SortBy): T[] {
+  if (sortBy === 'relevance') return list
+  const copy = [...list]
+  switch (sortBy) {
+    case 'stars_desc':
+      return copy.sort((a, b) => b.stars - a.stars || (b.similarity ?? 0) - (a.similarity ?? 0))
+    case 'stars_asc':
+      return copy.sort((a, b) => a.stars - b.stars || (b.similarity ?? 0) - (a.similarity ?? 0))
+    case 'forks_desc':
+      return copy.sort((a, b) => b.forks - a.forks || b.stars - a.stars)
+    case 'upvotes_desc':
+      return copy.sort((a, b) => b.upvotes_count - a.upvotes_count || b.stars - a.stars)
+    case 'newest':
+      return copy.sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      )
+    case 'name_asc':
+      return copy.sort((a, b) => a.full_name.localeCompare(b.full_name))
+    default:
+      return list
+  }
+}
+
 export default function App() {
   const { locale, setLocale, t } = useI18n()
   const tRef = useRef(t)
-  tRef.current = t
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
 
   const [user, setUser] = useState<User | null>(null)
   const [activeView, setActiveView] = useState<ActiveView>('search')
@@ -110,6 +149,7 @@ export default function App() {
   const [language, setLanguage] = useState('All')
   const [minSimilarity, setMinSimilarity] = useState(78)
   const [minStars, setMinStars] = useState(0)
+  const [sortBy, setSortBy] = useState<SortBy>('relevance')
 
   // Data state
   const [catalogRepos, setCatalogRepos] = useState<Repository[]>([])
@@ -158,6 +198,7 @@ export default function App() {
       lang?: string
       minSim?: number
       minStars?: number
+      sort?: SortBy
       repo?: string | null
       compare?: [Repository, Repository] | null
     }) => {
@@ -172,6 +213,7 @@ export default function App() {
         params.delete('minSim')
         params.delete('minStars')
         params.delete('mode')
+        params.delete('sort')
       } else if (patch.mode === 'similar' && patch.repo) {
         params.delete('q')
         params.delete('lang')
@@ -201,6 +243,14 @@ export default function App() {
           params.set('minStars', String(patch.minStars))
         } else {
           params.delete('minStars')
+        }
+      }
+
+      if (patch.sort !== undefined) {
+        if (patch.sort !== 'relevance') {
+          params.set('sort', patch.sort)
+        } else {
+          params.delete('sort')
         }
       }
 
@@ -531,6 +581,10 @@ export default function App() {
         const langParam = params.get('lang')
         const minSimParam = Number(params.get('minSim'))
         const minStarsParam = Number(params.get('minStars'))
+        const sortParam = params.get('sort')
+        if (isSortBy(sortParam)) {
+          setSortBy(sortParam)
+        }
 
         const [reposRes, logsRes] = await Promise.all([
           supabase
@@ -867,6 +921,7 @@ export default function App() {
     setQuery('')
     setSimilarTarget(null)
     setActiveSearchQuery(null)
+    setSortBy('relevance')
     setSearchTelemetry(null)
     setErrorMsg(null)
     setResults(catalogRepos)
@@ -915,18 +970,28 @@ export default function App() {
   }, [catalogRepos])
 
   const displayedRepos = useMemo(() => {
-    if (activeView === 'saved') return savedItems
-    if (!similarTarget && !query.trim()) {
-      return catalogRepos.filter((r) => {
-        if (language !== 'All' && (r.language ?? '').toLowerCase() !== language.toLowerCase()) {
-          return false
-        }
-        if (minStars > 0 && r.stars < minStars) return false
-        return true
-      })
-    }
-    return results
-  }, [activeView, savedItems, similarTarget, query, catalogRepos, language, minStars, results])
+    const base =
+      activeView === 'saved'
+        ? savedItems
+        : !similarTarget && !query.trim()
+          ? catalogRepos.filter((r) => {
+              if (
+                language !== 'All' &&
+                (r.language ?? '').toLowerCase() !== language.toLowerCase()
+              ) {
+                return false
+              }
+              if (minStars > 0 && r.stars < minStars) return false
+              return true
+            })
+          : results
+    return sortRepositories(base, sortBy)
+  }, [activeView, savedItems, similarTarget, query, catalogRepos, language, minStars, results, sortBy])
+
+  const sortedSavedItems = useMemo(
+    () => sortRepositories(savedItems, sortBy),
+    [savedItems, sortBy]
+  )
 
   const recentIndexedRepos = useMemo(
     () =>
@@ -1317,6 +1382,28 @@ export default function App() {
               <option value={50000}>{t.filters.stars50k}</option>
             </select>
 
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 focus-within:border-emerald-500/50">
+              <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <select
+                aria-label={t.filters.sortAria}
+                value={sortBy}
+                onChange={(e) => {
+                  const nextSort = e.target.value as SortBy
+                  setSortBy(nextSort)
+                  syncUrlParams({ sort: nextSort })
+                }}
+                className="bg-zinc-900 text-xs text-zinc-200 focus:outline-none"
+              >
+                <option value="relevance">{t.filters.sortOptions.relevance}</option>
+                <option value="stars_desc">{t.filters.sortOptions.stars_desc}</option>
+                <option value="stars_asc">{t.filters.sortOptions.stars_asc}</option>
+                <option value="forks_desc">{t.filters.sortOptions.forks_desc}</option>
+                <option value="upvotes_desc">{t.filters.sortOptions.upvotes_desc}</option>
+                <option value="newest">{t.filters.sortOptions.newest}</option>
+                <option value="name_asc">{t.filters.sortOptions.name_asc}</option>
+              </select>
+            </div>
+
             <label className="flex items-center gap-2 text-zinc-300">
               <span>{t.filters.minSim}</span>
               <input
@@ -1493,7 +1580,7 @@ export default function App() {
                 }
               >
                 <SavedCollectionView
-                  items={savedItems}
+                  items={sortedSavedItems}
                   onUpdateMeta={handleUpdateSavedMeta}
                   onRemove={handleToggleSave}
                   onFindSimilar={(repo) => handleFindSimilar(repo)}
@@ -1574,13 +1661,15 @@ export default function App() {
                       {t.workspace.lowerThreshold}
                     </button>
                   )}
-                  {(language !== 'All' || minStars > 0 || searchMode !== 'hybrid') && (
+                  {(language !== 'All' || minStars > 0 || searchMode !== 'hybrid' || sortBy !== 'relevance') && (
                     <button
                       type="button"
                       onClick={() => {
                         setLanguage('All')
                         setMinStars(0)
                         setSearchMode('hybrid')
+                        setSortBy('relevance')
+                        syncUrlParams({ sort: 'relevance' })
                         if (query.trim()) {
                           runSemanticSearch(query, {
                             lang: 'All',
@@ -1642,6 +1731,7 @@ export default function App() {
                 isSearching={searching}
                 selectedRepoId={selectedRepoId}
                 comparedRepoIds={comparedRepoIds}
+                newlyDiscoveredNames={newlyDiscoveredNames}
                 telemetry={searchTelemetry}
                 onSelectRepo={(repo) => setSelectedRepoId(repo.id)}
                 onFocusCard={handleFocusCard}

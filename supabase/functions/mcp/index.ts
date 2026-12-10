@@ -347,6 +347,26 @@ async function handleSearchRepositories(args: Record<string, unknown>): Promise<
     results = (vecRes.data ?? []) as RepoRow[]
   }
 
+  // Prune unrelated semantic tail so MCP returns only closely related repositories
+  if (results.length > 0) {
+    const maxSim = Math.max(...results.map((r) => r.similarity ?? 0))
+    const floor = Math.max(minSimilarity, Math.min(0.82, maxSim - 0.055), 0.76)
+    const tokens = query
+      .toLowerCase()
+      .split(/[^a-z0-9+#-]+/)
+      .filter((t) => t.length >= 3)
+
+    results = results
+      .filter((r) => {
+        const sim = r.similarity ?? 0
+        const hay = `${r.full_name} ${r.description} ${(r.topics ?? []).join(' ')}`.toLowerCase()
+        const kwHit = tokens.some((tok) => hay.includes(tok))
+        if (kwHit && sim >= Math.max(0.68, minSimilarity - 0.05)) return true
+        return sim >= floor
+      })
+      .slice(0, limit)
+  }
+
   const top = results[0] ?? null
   await supabase.from('search_logs').insert({
     query: `[MCP] ${query}`.slice(0, 200),

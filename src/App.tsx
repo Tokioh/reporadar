@@ -9,6 +9,7 @@ import {
   GitBranch,
   GitCompareArrows,
   Globe,
+  Languages,
   Link2,
   Loader2,
   LogIn,
@@ -24,6 +25,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
+import { useI18n } from './lib/i18n'
 import type {
   ActiveView,
   Repository,
@@ -75,36 +77,7 @@ const McpModal = lazy(() =>
 const SHOWCASE_QUERY =
   'Postgres vector search, realtime sync, and open source backend platform'
 
-const EXAMPLE_QUERIES = [
-  'Next.js SaaS starter with Stripe billing, auth, and multi-tenant workspaces',
-  'Interactive node graph editor or collaborative whiteboard canvas in React',
-  'AI agent workflow engine with tool calling, RAG, and browser automation',
-  'Postgres vector search, realtime sync, and open source backend platform',
-  'Cross-platform mobile framework or embedded fast analytics database',
-  'Kubernetes observability dashboard, metrics, or automated security scanner',
-]
-
-const SEARCH_MODE_OPTIONS: ReadonlyArray<{
-  value: SearchMode
-  label: string
-  hint: string
-}> = [
-  {
-    value: 'hybrid',
-    label: 'Hybrid RRF',
-    hint: 'pgvector cosine + Postgres full-text search fused via RRF',
-  },
-  {
-    value: 'semantic',
-    label: 'Semantic',
-    hint: 'Pure 384d gte-small pgvector cosine similarity',
-  },
-  {
-    value: 'keyword',
-    label: 'Keyword',
-    hint: 'Postgres tsvector + GIN exact lexical match only',
-  },
-]
+const SEARCH_MODE_KEYS: readonly SearchMode[] = ['hybrid', 'semantic', 'keyword']
 
 const REPO_COLUMNS =
   'id, full_name, owner, name, description, readme_excerpt, html_url, homepage_url, avatar_url, language, topics, stars, forks, open_issues, license, upvotes_count, created_at'
@@ -121,17 +94,21 @@ function isSearchMode(value: string | null): value is SearchMode {
 }
 
 export default function App() {
+  const { locale, setLocale, t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
+
   const [user, setUser] = useState<User | null>(null)
   const [activeView, setActiveView] = useState<ActiveView>('search')
 
   // Search state
   const [query, setQuery] = useState('')
-  const [activeQueryLabel, setActiveQueryLabel] = useState('Featured Catalog')
+  const [activeSearchQuery, setActiveSearchQuery] = useState<string | null>(null)
   const [similarTarget, setSimilarTarget] = useState<Repository | null>(null)
   const [searchMode, setSearchMode] = useState<SearchMode>('hybrid')
   const [autoDiscoverGithub, setAutoDiscoverGithub] = useState(true)
   const [language, setLanguage] = useState('All')
-  const [minSimilarity, setMinSimilarity] = useState(72)
+  const [minSimilarity, setMinSimilarity] = useState(78)
   const [minStars, setMinStars] = useState(0)
 
   // Data state
@@ -265,9 +242,9 @@ export default function App() {
         setLinkCopied(true)
         if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current)
         copyTimerRef.current = window.setTimeout(() => setLinkCopied(false), 2200)
-        showToast(customMessage || 'Shareable radar link copied!')
+        showToast(customMessage || tRef.current.toasts.shareLinkCopied)
       } catch {
-        showToast('Copy the URL directly from your browser address bar.')
+        showToast(tRef.current.toasts.copyUrlFallback)
       }
     },
     [showToast]
@@ -361,7 +338,7 @@ export default function App() {
       const cleaned = searchText.trim()
       if (!cleaned) return
       if (!isSupabaseConfigured) {
-        setErrorMsg('Supabase environment variables are not configured yet.')
+        setErrorMsg(tRef.current.toasts.supabaseNotConfigured)
         return
       }
 
@@ -413,7 +390,7 @@ export default function App() {
           : []
 
         setResults(matched)
-        setActiveQueryLabel(`"${cleaned}"`)
+        setActiveSearchQuery(cleaned)
         setSelectedRepoId(matched[0]?.id ?? null)
         setSearchTelemetry({
           searchMode: isSearchMode(data.searchMode) ? data.searchMode : modeValue,
@@ -441,14 +418,12 @@ export default function App() {
             }
             return Array.from(byId.values())
           })
-          showToast(
-            `Discovered & embedded ${newNames.length} live GitHub ${
-              newNames.length === 1 ? 'repo' : 'repos'
-            }!`
-          )
+          showToast(tRef.current.toasts.discoveredGithub(newNames.length))
         }
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Semantic search failed')
+        setErrorMsg(
+          err instanceof Error ? err.message : tRef.current.toasts.semanticSearchFailed
+        )
       } finally {
         setSearching(false)
       }
@@ -478,7 +453,7 @@ export default function App() {
         const matched = (data ?? []) as Repository[]
         const totalMs = Math.round(performance.now() - started)
         setResults(matched)
-        setActiveQueryLabel(`Similar to ${repo.full_name}`)
+        setActiveSearchQuery(null)
         setSelectedRepoId(matched[0]?.id ?? null)
         setSearchTelemetry({
           searchMode: 'semantic',
@@ -488,7 +463,7 @@ export default function App() {
         })
       } catch (err) {
         setErrorMsg(
-          err instanceof Error ? err.message : 'Could not compute similar repositories'
+          err instanceof Error ? err.message : tRef.current.toasts.similarReposFailed
         )
       } finally {
         setSearching(false)
@@ -674,7 +649,7 @@ export default function App() {
             if (prev.some((r) => r.id === newRepo.id)) return prev
             return [newRepo, ...prev]
           })
-          showToast(`Live indexed: ${newRepo.full_name}`)
+          showToast(tRef.current.toasts.liveIndexed(newRepo.full_name))
         }
       )
       .on(
@@ -748,7 +723,7 @@ export default function App() {
     const { data, error } = await supabase.auth.signInAnonymously()
     if (!error && data.user) {
       setUser(data.user)
-      showToast('Signed in instantly as Guest (Supabase Auth + RLS)')
+      showToast(tRef.current.toasts.signedInGuest)
       return data.user
     }
     setAuthModalOpen(true)
@@ -774,7 +749,7 @@ export default function App() {
             return next
           })
           setSavedItems((prev) => prev.filter((r) => r.id !== repo.id))
-          showToast(`Removed ${repo.full_name} from Saved`)
+          showToast(tRef.current.toasts.removedSaved(repo.full_name))
         }
       } else {
         const { data, error } = await supabase
@@ -797,7 +772,7 @@ export default function App() {
             saved_at: data?.created_at ?? new Date().toISOString(),
           }
           setSavedItems((prev) => [savedItem, ...prev.filter((r) => r.id !== repo.id)])
-          showToast(`Saved ${repo.full_name} to your collection`)
+          showToast(tRef.current.toasts.savedToCollection(repo.full_name))
         }
       }
     },
@@ -833,7 +808,7 @@ export default function App() {
             : item
         )
       )
-      showToast(`Updated "${cleanCollection}" stack note`)
+      showToast(tRef.current.toasts.updatedStackNote(cleanCollection))
       return true
     },
     [ensureSession, showToast]
@@ -878,10 +853,10 @@ export default function App() {
       const { data, error } = await supabase.functions.invoke('seed-repos', { body: {} })
       if (error) throw new Error(error.message)
       if (data?.error) throw new Error(data.error)
-      showToast(`Seeded ${data.seeded} repositories with native gte-small vectors!`)
+      showToast(tRef.current.toasts.seededRepos(data.seeded))
       await reloadCatalog()
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not seed catalog')
+      setErrorMsg(err instanceof Error ? err.message : tRef.current.toasts.seedFailed)
     } finally {
       setSeeding(false)
     }
@@ -891,7 +866,7 @@ export default function App() {
     setActiveView('search')
     setQuery('')
     setSimilarTarget(null)
-    setActiveQueryLabel('Featured Catalog')
+    setActiveSearchQuery(null)
     setSearchTelemetry(null)
     setErrorMsg(null)
     setResults(catalogRepos)
@@ -915,11 +890,11 @@ export default function App() {
         if (prev.length < 2) {
           const next = [...prev, repo]
           if (next.length === 2) {
-            showToast(`Ready to compare ${next[0].name} vs ${next[1].name}`)
+            showToast(tRef.current.toasts.readyToCompare(next[0].name, next[1].name))
           }
           return next
         }
-        showToast(`Swapped 2nd compare slot to ${repo.name}`)
+        showToast(tRef.current.toasts.swappedCompareSlot(repo.name))
         return [prev[0], repo]
       })
     },
@@ -989,7 +964,7 @@ export default function App() {
     }
 
     if (!pair) {
-      showToast('Need at least 2 indexed repositories to compare.')
+      showToast(tRef.current.toasts.needTwoToCompare)
       return
     }
 
@@ -1007,6 +982,12 @@ export default function App() {
     () => new Set(newlyDiscoveredNames),
     [newlyDiscoveredNames]
   )
+
+  const activeQueryLabel = useMemo(() => {
+    if (similarTarget) return t.workspace.similarTo(similarTarget.full_name)
+    if (activeSearchQuery) return `"${activeSearchQuery}"`
+    return t.workspace.featuredCatalog
+  }, [similarTarget, activeSearchQuery, t])
 
   return (
     <div className="min-h-screen bg-[#070b0a] bg-radar-grid text-zinc-100">
@@ -1031,16 +1012,51 @@ export default function App() {
                 </span>
               </div>
               <p className="hidden text-[11px] text-zinc-400 md:block">
-                Hybrid Semantic + GitHub Discovery &bull; Supabase Edge AI
+                {t.header.tagline}
               </p>
             </div>
           </button>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* ES / EN Language Switcher */}
+            <div
+              role="group"
+              aria-label={t.langToggle.ariaLabel}
+              className="inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-900/80 p-0.5 text-[11px] font-semibold"
+            >
+              <Languages className="ml-1.5 mr-1 hidden h-3.5 w-3.5 text-zinc-400 sm:inline-block" />
+              <button
+                type="button"
+                onClick={() => setLocale('es')}
+                title={t.langToggle.switchToEs}
+                aria-pressed={locale === 'es'}
+                className={`rounded-lg px-2 py-1 transition-colors ${
+                  locale === 'es'
+                    ? 'bg-emerald-500/20 text-emerald-200'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                ES
+              </button>
+              <button
+                type="button"
+                onClick={() => setLocale('en')}
+                title={t.langToggle.switchToEn}
+                aria-pressed={locale === 'en'}
+                className={`rounded-lg px-2 py-1 transition-colors ${
+                  locale === 'en'
+                    ? 'bg-emerald-500/20 text-emerald-200'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                EN
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={openCompareModal}
-              title="Compare 2 repositories side by side in vector space"
+              title={t.header.compareTitle}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors sm:px-3 ${
                 compareRepos.length > 0
                   ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200 hover:border-cyan-400/70'
@@ -1048,7 +1064,7 @@ export default function App() {
               }`}
             >
               <GitCompareArrows className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Compare</span>
+              <span className="hidden md:inline">{t.header.compare}</span>
               {compareRepos.length > 0 && (
                 <span className="rounded-md bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200">
                   {compareRepos.length}/2
@@ -1059,21 +1075,21 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMcpModalOpen(true)}
-              title="Connect RepoRadar Remote MCP Server to Codex, Claude Code, Cursor, or Antigravity"
+              title={t.header.mcpTitle}
               className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400/70 hover:bg-emerald-500/20 sm:px-3"
             >
               <Cpu className="h-3.5 w-3.5 text-emerald-300" />
-              <span>MCP</span>
+              <span>{t.header.mcp}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setDemoQrModalOpen(true)}
-              title="Open Live Demo QR Code for attendees & mobile"
+              title={t.header.qrDemoTitle}
               className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 px-2.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-emerald-500/40 hover:text-emerald-200 sm:px-3"
             >
               <QrCode className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="hidden md:inline">QR Demo</span>
+              <span className="hidden md:inline">{t.header.qrDemo}</span>
             </button>
 
             <button
@@ -1086,7 +1102,7 @@ export default function App() {
               }`}
             >
               <Bookmark className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Saved</span>
+              <span className="hidden sm:inline">{t.header.saved}</span>
               <span className="rounded-md bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px]">
                 {savedIds.size}
               </span>
@@ -1098,8 +1114,8 @@ export default function App() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-2.5 py-2 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 sm:px-3.5"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Index Repo</span>
-              <span className="sm:hidden">Index</span>
+              <span className="hidden sm:inline">{t.header.indexRepo}</span>
+              <span className="sm:hidden">{t.header.indexShort}</span>
             </button>
 
             {user ? (
@@ -1107,11 +1123,11 @@ export default function App() {
                 type="button"
                 onClick={() => supabase.auth.signOut()}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 px-2.5 py-2 text-xs text-zinc-300 hover:border-zinc-700 sm:px-3"
-                title={user.email || 'Guest session'}
+                title={user.email || t.header.guestSession}
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
                 <span className="hidden max-w-[100px] truncate lg:inline">
-                  {user.is_anonymous ? 'Guest' : user.email?.split('@')[0]}
+                  {user.is_anonymous ? t.header.guest : user.email?.split('@')[0]}
                 </span>
                 <LogOut className="h-3.5 w-3.5 text-zinc-400" />
               </button>
@@ -1122,7 +1138,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900/80 px-2.5 py-2 text-xs font-medium text-zinc-200 hover:border-emerald-500/40 sm:px-3"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Sign In</span>
+                <span className="hidden sm:inline">{t.header.signIn}</span>
               </button>
             )}
           </div>
@@ -1140,23 +1156,22 @@ export default function App() {
           <div className="mb-4 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-1 text-xs text-emerald-300">
             <Zap className="h-3.5 w-3.5" />
             <span>
-              {catalogRepos.length} GitHub repos indexed in{' '}
+              {t.hero.indexedBadgePrefix(catalogRepos.length)}{' '}
               <span className="font-mono font-semibold">pgvector (384d)</span>
             </span>
             <span className="text-emerald-500/50">&bull;</span>
-            <span className="font-mono">Hybrid RRF + Live GitHub</span>
+            <span className="font-mono">{t.hero.indexedBadgeSuffix}</span>
           </div>
 
           <h1 className="text-3xl font-extrabold tracking-tight text-zinc-50 sm:text-5xl">
-            Find GitHub repos by{' '}
+            {t.hero.titlePrefix}{' '}
             <span className="bg-gradient-to-r from-emerald-300 via-teal-200 to-cyan-300 bg-clip-text text-transparent">
-              what they actually do
+              {t.hero.titleHighlight}
             </span>
           </h1>
           <p className="mx-auto mt-3 max-w-2xl text-sm text-zinc-400 sm:text-base">
-            Describe any topic, stack, or idea in plain language. RepoRadar fuses{' '}
-            <span className="text-zinc-200">pgvector</span> cosine similarity + Postgres full-text
-            search, and auto-discovers missing repos live from GitHub.
+            {t.hero.subtitleBefore}{' '}
+            <span className="text-zinc-200">pgvector</span> {t.hero.subtitleAfter}
           </p>
 
           {/* Search Form */}
@@ -1175,12 +1190,12 @@ export default function App() {
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="e.g. anime streaming player, Next.js SaaS starter, Rust game engine..."
+                  placeholder={t.hero.searchPlaceholder}
                   className="w-full bg-transparent py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none sm:text-base"
                 />
                 {!query && (
                   <kbd
-                    title="Press / anywhere to focus search"
+                    title={t.hero.focusShortcutTitle}
                     className="hidden shrink-0 rounded-md border border-zinc-800 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 sm:inline-block"
                   >
                     /
@@ -1190,7 +1205,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleResetToCatalog}
-                    aria-label="Clear search query"
+                    aria-label={t.hero.clearSearchAria}
                     className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200"
                   >
                     <X className="h-4 w-4" />
@@ -1207,14 +1222,14 @@ export default function App() {
                 ) : (
                   <Sparkles className="h-4 w-4" />
                 )}
-                Search Vectors
+                {t.hero.searchButton}
               </button>
             </div>
           </form>
 
           {/* Clickable Example Prompts */}
           <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
-            {EXAMPLE_QUERIES.map((example) => (
+            {t.hero.exampleQueries.map((example) => (
               <button
                 key={example}
                 type="button"
@@ -1235,20 +1250,21 @@ export default function App() {
             {/* Search Mode Switcher */}
             <div
               role="group"
-              aria-label="Search ranking mode"
+              aria-label={t.filters.rankingModeAria}
               className="inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-0.5"
             >
-              {SEARCH_MODE_OPTIONS.map((option) => {
-                const active = searchMode === option.value
+              {SEARCH_MODE_KEYS.map((modeKey) => {
+                const option = t.filters.modes[modeKey]
+                const active = searchMode === modeKey
                 return (
                   <button
-                    key={option.value}
+                    key={modeKey}
                     type="button"
                     title={option.hint}
                     onClick={() => {
-                      setSearchMode(option.value)
+                      setSearchMode(modeKey)
                       if (query.trim()) {
-                        runSemanticSearch(query, { mode: option.value })
+                        runSemanticSearch(query, { mode: modeKey })
                       }
                     }}
                     className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
@@ -1267,7 +1283,7 @@ export default function App() {
 
             <div className="flex items-center gap-1.5 text-zinc-400">
               <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="font-medium text-zinc-300">Filters:</span>
+              <span className="font-medium text-zinc-300">{t.filters.label}</span>
             </div>
 
             <select
@@ -1281,7 +1297,7 @@ export default function App() {
             >
               {availableLanguages.map((lang) => (
                 <option key={lang} value={lang}>
-                  {lang === 'All' ? 'All Languages' : lang}
+                  {lang === 'All' ? t.filters.allLanguages : lang}
                 </option>
               ))}
             </select>
@@ -1295,14 +1311,14 @@ export default function App() {
               }}
               className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200 focus:border-emerald-500/50 focus:outline-none"
             >
-              <option value={0}>Any Stars</option>
-              <option value={5000}>5k+ Stars</option>
-              <option value={20000}>20k+ Stars</option>
-              <option value={50000}>50k+ Stars</option>
+              <option value={0}>{t.filters.anyStars}</option>
+              <option value={5000}>{t.filters.stars5k}</option>
+              <option value={20000}>{t.filters.stars20k}</option>
+              <option value={50000}>{t.filters.stars50k}</option>
             </select>
 
             <label className="flex items-center gap-2 text-zinc-300">
-              <span>Min Sim:</span>
+              <span>{t.filters.minSim}</span>
               <input
                 type="range"
                 min={50}
@@ -1329,7 +1345,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAutoDiscoverGithub((prev) => !prev)}
-              title="Automatically query GitHub & embed missing topics into pgvector on the fly"
+              title={t.filters.autoDiscoverTitle}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 autoDiscoverGithub
                   ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200'
@@ -1337,7 +1353,7 @@ export default function App() {
               }`}
             >
               <Globe className="h-3 w-3" />
-              Auto-Discover GitHub: {autoDiscoverGithub ? 'ON' : 'OFF'}
+              {t.filters.autoDiscoverLabel(autoDiscoverGithub)}
             </button>
           </div>
         </section>
@@ -1345,9 +1361,11 @@ export default function App() {
         {/* Configuration / Error Banners */}
         {!isSupabaseConfigured && (
           <div className="mx-auto mt-6 max-w-4xl rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-center text-xs text-amber-200">
-            Connect <code className="font-mono">VITE_SUPABASE_URL</code> and{' '}
-            <code className="font-mono">VITE_SUPABASE_PUBLISHABLE_KEY</code> to activate live
-            pgvector search.
+            {t.banners.supabaseConfigBefore}{' '}
+            <code className="font-mono">VITE_SUPABASE_URL</code>{' '}
+            {t.banners.supabaseConfigMiddle}{' '}
+            <code className="font-mono">VITE_SUPABASE_PUBLISHABLE_KEY</code>{' '}
+            {t.banners.supabaseConfigAfter}
           </div>
         )}
 
@@ -1357,7 +1375,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setErrorMsg(null)}
-              aria-label="Dismiss error"
+              aria-label={t.banners.dismissErrorAria}
               className="rounded-lg p-1 text-red-300 hover:bg-red-500/20"
             >
               <X className="h-3.5 w-3.5" />
@@ -1373,18 +1391,12 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold text-zinc-200">
                   {activeView === 'saved'
-                    ? `Saved Collections (${savedItems.length})`
+                    ? t.workspace.savedCollectionsHeading(savedItems.length)
                     : similarTarget
-                      ? `Closest Repositories to ${similarTarget.full_name}`
+                      ? t.workspace.closestReposHeading(similarTarget.full_name)
                       : query.trim()
-                        ? `${
-                            searchMode === 'hybrid'
-                              ? 'Hybrid RRF'
-                              : searchMode === 'keyword'
-                                ? 'Keyword'
-                                : 'Semantic'
-                          } Matches (${displayedRepos.length})`
-                        : `Indexed Repositories (${displayedRepos.length})`}
+                        ? t.workspace.matchesHeading(searchMode, displayedRepos.length)
+                        : t.workspace.indexedReposHeading(displayedRepos.length)}
                 </h2>
                 {searchTelemetry && activeView === 'search' && (
                   <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
@@ -1404,11 +1416,11 @@ export default function App() {
                     type="button"
                     disabled={searching}
                     onClick={() => runSemanticSearch(query, { forceGithub: true })}
-                    title="Force query GitHub Search API for fresh repositories matching this prompt"
+                    title={t.workspace.searchGithubLiveTitle}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-200 transition-colors hover:border-cyan-400/60 hover:bg-cyan-500/20 disabled:opacity-50"
                   >
                     <Globe className="h-3.5 w-3.5" />
-                    Search GitHub Live
+                    {t.workspace.searchGithubLive}
                   </button>
                 )}
 
@@ -1423,7 +1435,7 @@ export default function App() {
                     ) : (
                       <Link2 className="h-3.5 w-3.5" />
                     )}
-                    {linkCopied ? 'Copied!' : 'Copy Link'}
+                    {linkCopied ? t.workspace.copied : t.workspace.copyLink}
                   </button>
                 )}
 
@@ -1434,7 +1446,7 @@ export default function App() {
                     className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-700"
                   >
                     <X className="h-3.5 w-3.5" />
-                    Clear reference
+                    {t.workspace.clearReference}
                   </button>
                 )}
               </div>
@@ -1443,32 +1455,30 @@ export default function App() {
             {/* Live GitHub Expansion / Rate-Limit Banners */}
             {activeView === 'search' &&
               searchTelemetry?.githubExpanded &&
-              (searchTelemetry.newlyIndexedCount ?? 0) > 0 && (
-                <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-cyan-500/35 bg-cyan-500/10 px-4 py-2.5 text-xs text-cyan-100">
-                  <Globe className="h-4 w-4 shrink-0 text-cyan-300" />
-                  <span>
-                    Discovered &amp; embedded{' '}
-                    <strong className="font-semibold text-cyan-200">
-                      {searchTelemetry.newlyIndexedCount}
-                    </strong>{' '}
-                    new{' '}
-                    {searchTelemetry.newlyIndexedCount === 1
-                      ? 'repository'
-                      : 'repositories'}{' '}
-                    live from GitHub into <code className="font-mono">pgvector</code>:{' '}
-                    <span className="font-mono text-cyan-200">
-                      {searchTelemetry.newlyIndexedNames?.join(', ')}
+              (searchTelemetry.newlyIndexedCount ?? 0) > 0 && (() => {
+                const count = searchTelemetry.newlyIndexedCount ?? 0
+                const msg = t.banners.githubExpanded(count)
+                return (
+                  <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-cyan-500/35 bg-cyan-500/10 px-4 py-2.5 text-xs text-cyan-100">
+                    <Globe className="h-4 w-4 shrink-0 text-cyan-300" />
+                    <span>
+                      {msg.before}{' '}
+                      <strong className="font-semibold text-cyan-200">{count}</strong>{' '}
+                      {msg.middle} <code className="font-mono">pgvector</code>:{' '}
+                      <span className="font-mono text-cyan-200">
+                        {searchTelemetry.newlyIndexedNames?.join(', ')}
+                      </span>
                     </span>
-                  </span>
-                </div>
-              )}
+                  </div>
+                )
+              })()}
 
             {activeView === 'search' && searchTelemetry?.githubRateLimited && (
               <div className="mb-4 flex items-center gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
                 <span>
-                  GitHub Search API rate limit reached temporarily — showing the closest vectors
-                  already indexed in <code className="font-mono">pgvector</code>.
+                  {t.banners.githubRateLimitedBefore}{' '}
+                  <code className="font-mono">pgvector</code>.
                 </span>
               </div>
             )}
@@ -1478,7 +1488,7 @@ export default function App() {
                 fallback={
                   <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-800/80 bg-zinc-950/60 py-16 text-zinc-400">
                     <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
-                    <p className="mt-3 text-sm">Loading your saved collections...</p>
+                    <p className="mt-3 text-sm">{t.workspace.loadingSaved}</p>
                   </div>
                 }
               >
@@ -1495,18 +1505,18 @@ export default function App() {
             ) : loadingCatalog ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-800/80 bg-zinc-950/60 py-16 text-zinc-400">
                 <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
-                <p className="mt-3 text-sm">Loading indexed GitHub repositories...</p>
+                <p className="mt-3 text-sm">{t.workspace.loadingCatalog}</p>
               </div>
             ) : catalogRepos.length === 0 ? (
               <div className="rounded-2xl border border-emerald-500/25 bg-zinc-950/80 p-8 text-center">
                 <Database className="mx-auto h-9 w-9 text-emerald-400" />
                 <h3 className="mt-3 text-base font-semibold text-zinc-100">
-                  Vector index is ready to populate
+                  {t.workspace.emptyIndexTitle}
                 </h3>
                 <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
-                  Seed 60 curated open-source repositories with native{' '}
-                  <span className="font-mono text-emerald-300">gte-small</span> embeddings or index
-                  any public GitHub repository live.
+                  {t.workspace.emptyIndexDescBefore}{' '}
+                  <span className="font-mono text-emerald-300">gte-small</span>{' '}
+                  {t.workspace.emptyIndexDescAfter}
                 </p>
                 <div className="mt-5 flex flex-wrap justify-center gap-2">
                   <button
@@ -1520,7 +1530,7 @@ export default function App() {
                     ) : (
                       <RefreshCw className="h-4 w-4" />
                     )}
-                    {seeding ? 'Generating 384d embeddings...' : 'Seed Real Repos'}
+                    {seeding ? t.workspace.seedingButton : t.workspace.seedButton}
                   </button>
                   <button
                     type="button"
@@ -1528,18 +1538,17 @@ export default function App() {
                     className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-sm font-medium text-zinc-100 hover:border-emerald-500/40"
                   >
                     <GitBranch className="h-4 w-4" />
-                    Index Custom Repo
+                    {t.workspace.indexCustomRepo}
                   </button>
                 </div>
               </div>
             ) : displayedRepos.length === 0 ? (
               <div className="rounded-2xl border border-zinc-800/80 bg-zinc-950/60 p-8 text-center sm:p-10">
                 <p className="text-sm font-medium text-zinc-200">
-                  No repositories matched above that similarity threshold.
+                  {t.workspace.noMatchesTitle}
                 </p>
                 <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
-                  Pull fresh repositories directly from GitHub, lower the Min Similarity slider, or
-                  switch back to Hybrid RRF mode.
+                  {t.workspace.noMatchesDesc}
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   {query.trim() && (
@@ -1550,7 +1559,7 @@ export default function App() {
                       className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
                     >
                       <Globe className="h-3.5 w-3.5" />
-                      Search GitHub Live
+                      {t.workspace.searchGithubLive}
                     </button>
                   )}
                   {query.trim() && minSimilarity > 60 && (
@@ -1562,7 +1571,7 @@ export default function App() {
                       }}
                       className="rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
                     >
-                      Lower threshold to 60%
+                      {t.workspace.lowerThreshold}
                     </button>
                   )}
                   {(language !== 'All' || minStars > 0 || searchMode !== 'hybrid') && (
@@ -1582,7 +1591,7 @@ export default function App() {
                       }}
                       className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-600"
                     >
-                      Reset filters
+                      {t.workspace.resetFilters}
                     </button>
                   )}
                   <button
@@ -1591,7 +1600,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-emerald-500/40"
                   >
                     <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
-                    Index repo by URL
+                    {t.workspace.indexRepoByUrl}
                   </button>
                 </div>
               </div>
@@ -1616,7 +1625,7 @@ export default function App() {
                       onToggleSave={handleToggleSave}
                       onToggleUpvote={handleToggleUpvote}
                       onToggleCompare={handleToggleCompare}
-                      onTopicClick={(topic) => runSemanticSearch(`repositories for ${topic}`)}
+                      onTopicClick={(topic) => runSemanticSearch(t.workspace.topicQuery(topic))}
                     />
                   )
                 })}
@@ -1678,11 +1687,11 @@ export default function App() {
               setSimilarTarget(repo)
               setQuery('')
               setResults(similar.length > 0 ? similar : [repo])
-              setActiveQueryLabel(`Similar to ${repo.full_name}`)
+              setActiveSearchQuery(null)
               setSelectedRepoId(similar[0]?.id ?? repo.id)
               setSearchTelemetry(null)
               syncUrlParams({ mode: 'similar', repo: repo.full_name })
-              showToast(`Indexed ${repo.full_name} into pgvector!`)
+              showToast(t.toasts.indexedIntoPgvector(repo.full_name))
             }}
           />
         )}
@@ -1691,7 +1700,7 @@ export default function App() {
           <AuthModal
             open={authModalOpen}
             onClose={() => setAuthModalOpen(false)}
-            onAuthenticated={() => showToast('Authenticated with Supabase Auth!')}
+            onAuthenticated={() => showToast(t.toasts.authenticated)}
           />
         )}
 
@@ -1730,11 +1739,11 @@ export default function App() {
               setCompareModalOpen(false)
               syncUrlParams({ compare: null })
             }}
-            onCopyLink={() => handleCopyShareLink('Shareable 1v1 comparison link copied!')}
+            onCopyLink={() => handleCopyShareLink(t.toasts.compareLinkCopied)}
             onTopicClick={(topic) => {
               setCompareModalOpen(false)
               syncUrlParams({ compare: null })
-              runSemanticSearch(`repositories for ${topic}`)
+              runSemanticSearch(t.workspace.topicQuery(topic))
             }}
           />
         )}

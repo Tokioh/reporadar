@@ -297,6 +297,35 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Prune weak semantic tail so only genuinely related repositories are returned
+    if (results.length > 0 && searchMode !== 'keyword') {
+      const newlySet = new Set(newlyIndexedNames.map((n) => n.toLowerCase()))
+      const maxSim = Math.max(...results.map((r) => r.similarity ?? 0))
+      const strongFloor = Math.max(matchThreshold, Math.min(0.82, maxSim - 0.055), 0.76)
+
+      const queryWordSet = new Set(queryTokens.map((t) => t.toLowerCase()))
+      const hasTokenOverlap = (r: SearchResultRow): boolean => {
+        if ((r.fts_rank ?? 0) > 0) return true
+        if (queryWordSet.size === 0) return false
+        const hay = `${r.full_name ?? ''} ${(r as { description?: string }).description ?? ''} ${((r as { topics?: string[] }).topics ?? []).join(' ')}`.toLowerCase()
+        for (const tok of queryWordSet) {
+          if (tok.length >= 3 && hay.includes(tok)) return true
+        }
+        return false
+      }
+
+      const relevant = results.filter((r) => {
+        const sim = r.similarity ?? 0
+        const hasKw = hasTokenOverlap(r)
+        const isFresh = newlySet.has((r.full_name ?? '').toLowerCase())
+        if (hasKw && sim >= Math.max(0.68, matchThreshold - 0.06)) return true
+        if (isFresh && sim >= 0.72) return true
+        return sim >= strongFloor
+      })
+
+      results = relevant.slice(0, matchCount)
+    }
+
     const top = results[0] ?? null
 
     // Record live search pulse (non-blocking best-effort) unless explicitly suppressed (e.g., auto-showcase)

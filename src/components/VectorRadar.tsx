@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
+  BarChart3,
   ChevronDown,
   ChevronUp,
   Compass,
@@ -25,10 +26,12 @@ export interface VectorRadarProps {
 }
 
 type SectorId = 'web-js' | 'ai-data' | 'systems' | 'apps-infra'
+type ChartMode = 'radar' | 'bars'
 
 interface SectorConfig {
   id: SectorId
   label: string
+  color: string
   minDeg: number
   maxDeg: number
   labelX: number
@@ -39,38 +42,42 @@ interface SectorConfig {
 const SECTORS: readonly SectorConfig[] = [
   {
     id: 'web-js',
-    label: 'Web & JS',
-    minDeg: -78,
-    maxDeg: -12,
+    label: 'WEB & JS',
+    color: '#3ecf8e',
+    minDeg: -76,
+    maxDeg: -14,
     labelX: 386,
-    labelY: 20,
+    labelY: 18,
     textAnchor: 'end',
   },
   {
     id: 'ai-data',
-    label: 'AI & Data',
-    minDeg: 12,
-    maxDeg: 78,
+    label: 'AI & DATA',
+    color: '#22d3ee',
+    minDeg: 14,
+    maxDeg: 76,
     labelX: 386,
-    labelY: 388,
+    labelY: 390,
     textAnchor: 'end',
   },
   {
     id: 'systems',
-    label: 'Systems',
-    minDeg: 102,
-    maxDeg: 168,
+    label: 'SYSTEMS',
+    color: '#a78bfa',
+    minDeg: 104,
+    maxDeg: 166,
     labelX: 14,
-    labelY: 388,
+    labelY: 390,
     textAnchor: 'start',
   },
   {
     id: 'apps-infra',
-    label: 'Apps & Infra',
-    minDeg: 192,
-    maxDeg: 258,
+    label: 'APPS & INFRA',
+    color: '#fbbf24',
+    minDeg: 194,
+    maxDeg: 256,
     labelX: 14,
-    labelY: 20,
+    labelY: 18,
     textAnchor: 'start',
   },
 ] as const
@@ -93,9 +100,7 @@ const WEB_JS_LANGS = new Set([
   'scss',
   'mdx',
 ])
-
 const AI_DATA_LANGS = new Set(['python', 'jupyter notebook', 'jupyter'])
-
 const SYSTEMS_LANGS = new Set(['rust', 'go', 'c', 'c++', 'zig'])
 
 const AI_DATA_TOKENS = new Set([
@@ -118,8 +123,10 @@ const SQL_FORMULAS: Record<SearchMode, string> = {
 }
 
 const NODE_TRANSITION_STYLE = {
-  transition: 'all 500ms cubic-bezier(0.22, 1, 0.36, 1)',
+  transition: 'all 480ms cubic-bezier(0.22, 1, 0.36, 1)',
 } as const
+
+const DEGREE_TICKS = Array.from({ length: 24 }, (_, i) => i * 15)
 
 function formatCompact(n: number): string {
   if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`
@@ -153,16 +160,18 @@ function hasAiDataTopic(topics: string[] | undefined): boolean {
 
 function classifySector(repo: Repository): SectorId {
   const lang = (repo.language ?? '').trim().toLowerCase()
-  if (AI_DATA_LANGS.has(lang) || hasAiDataTopic(repo.topics)) {
-    return 'ai-data'
-  }
-  if (WEB_JS_LANGS.has(lang)) {
-    return 'web-js'
-  }
-  if (SYSTEMS_LANGS.has(lang)) {
-    return 'systems'
-  }
+  if (AI_DATA_LANGS.has(lang) || hasAiDataTopic(repo.topics)) return 'ai-data'
+  if (WEB_JS_LANGS.has(lang)) return 'web-js'
+  if (SYSTEMS_LANGS.has(lang)) return 'systems'
   return 'apps-infra'
+}
+
+function nodeRadiusFromStars(stars: number, isTop: boolean, isHighlighted: boolean): number {
+  const starBonus = Math.min(2.6, Math.log10(Math.max(stars, 10)) * 0.52)
+  const base = 4.6 + starBonus
+  if (isHighlighted) return base + 2.2
+  if (isTop) return base + 1.0
+  return base
 }
 
 export function VectorRadar({
@@ -179,24 +188,28 @@ export function VectorRadar({
 }: VectorRadarProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [showInspector, setShowInspector] = useState(false)
+  const [chartMode, setChartMode] = useState<ChartMode>('radar')
 
-  const comparedSet = useMemo(
-    () => new Set(comparedRepoIds ?? []),
-    [comparedRepoIds],
-  )
+  const comparedSet = useMemo(() => new Set(comparedRepoIds ?? []), [comparedRepoIds])
 
-  const plottedNodes = useMemo(() => {
-    const visible = repos.slice(0, 14)
+  const { plottedNodes, ringLabels, clusterLinks } = useMemo(() => {
+    const visible = repos.slice(0, 12)
     const rankedSims = visible
-      .filter(
-        (r): r is Repository & { similarity: number } =>
-          typeof r.similarity === 'number',
-      )
+      .filter((r): r is Repository & { similarity: number } => typeof r.similarity === 'number')
       .map((r) => r.similarity)
 
-    const maxSim = rankedSims.length > 0 ? Math.max(...rankedSims, 0.85) : 0.85
-    const minSim = rankedSims.length > 0 ? Math.min(...rankedSims, 0.35) : 0.35
-    const range = Math.max(maxSim - minSim, 0.15)
+    const hasRanked = rankedSims.length > 0
+    const maxSim = hasRanked ? Math.max(...rankedSims) : 0.92
+    const minSim = hasRanked ? Math.min(...rankedSims) : 0.72
+    const topBand = Math.min(0.99, Math.max(maxSim + 0.01, 0.88))
+    const bottomBand = Math.max(0.5, Math.min(minSim - 0.02, topBand - 0.12))
+    const range = Math.max(topBand - bottomBand, 0.08)
+
+    const rings = [44, 86, 128, 170].map((r, i) => {
+      const frac = i / 3
+      const simVal = Math.round((topBand - frac * range) * 100)
+      return { r, label: hasRanked ? `${simVal}%` : i === 0 ? 'Core' : i === 3 ? 'Outer' : '' }
+    })
 
     const sectorTotals: Record<SectorId, number> = {
       'web-js': 0,
@@ -211,41 +224,71 @@ export function VectorRadar({
       return { repo, sectorId, slotIdx }
     })
 
-    return assigned.map(({ repo, sectorId, slotIdx }, idx) => {
+    const nodes = assigned.map(({ repo, sectorId, slotIdx }, idx) => {
       const hasSimilarity = typeof repo.similarity === 'number'
       const pct = hasSimilarity
         ? Math.max(1, Math.min(99, Math.round(repo.similarity! * 100)))
         : null
-      // Closer to center = higher similarity; unranked catalog sits across concentric rings
+
       const radius = hasSimilarity
-        ? 38 + ((maxSim - repo.similarity!) / range) * 124
-        : 58 + (idx % 3) * 38
+        ? 40 + ((topBand - repo.similarity!) / range) * 126
+        : 56 + (idx % 3) * 38
 
       const sector = SECTOR_BY_ID[sectorId]
       const span = sector.maxDeg - sector.minDeg
       const countInSector = Math.max(sectorTotals[sectorId], 1)
       const step = span / countInSector
       const baseDeg = sector.minDeg + step * (slotIdx + 0.5)
-      const maxJitter = countInSector === 1 ? 12 : Math.min(step * 0.45, 7)
+      const maxJitter = countInSector === 1 ? 10 : Math.min(step * 0.35, 5)
       const jitter = (hashFraction(repo.full_name) - 0.5) * 2 * maxJitter
       const deg = Math.max(
-        sector.minDeg + 2,
-        Math.min(sector.maxDeg - 2, baseDeg + jitter),
+        sector.minDeg + 3,
+        Math.min(sector.maxDeg - 3, baseDeg + jitter)
       )
       const angle = (deg * Math.PI) / 180
 
       const x = 200 + Math.cos(angle) * radius
       const y = 200 + Math.sin(angle) * radius
+      // Place label outward from center to avoid colliding with center core
+      const labelAbove = y < 200
+      const labelY = labelAbove ? y - 11 : y + 16
 
       return {
         repo,
+        rank: idx + 1,
         x,
         y,
+        labelY,
         pct,
         sectorId,
         sectorLabel: sector.label,
+        sectorColor: sector.color,
       }
     })
+
+    // Build subtle constellation links between adjacent nodes in the same sector
+    const links: Array<{ id: string; x1: number; y1: number; x2: number; y2: number; color: string }> =
+      []
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        if (nodes[i].sectorId !== nodes[j].sectorId) continue
+        const dx = nodes[i].x - nodes[j].x
+        const dy = nodes[i].y - nodes[j].y
+        const dist = Math.hypot(dx, dy)
+        if (dist < 115) {
+          links.push({
+            id: `${nodes[i].repo.id}-${nodes[j].repo.id}`,
+            x1: nodes[i].x,
+            y1: nodes[i].y,
+            x2: nodes[j].x,
+            y2: nodes[j].y,
+            color: nodes[i].sectorColor,
+          })
+        }
+      }
+    }
+
+    return { plottedNodes: nodes, ringLabels: rings, clusterLinks: links }
   }, [repos])
 
   const activeNode =
@@ -257,212 +300,390 @@ export function VectorRadar({
   const hasTelemetryInspector = Boolean(
     telemetry &&
       ((telemetry.queryVectorPreview && telemetry.queryVectorPreview.length > 0) ||
-        typeof telemetry.latencyMs === 'number'),
+        typeof telemetry.latencyMs === 'number')
   )
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-emerald-500/20 bg-zinc-950/80 p-4 backdrop-blur-md">
-      <div className="mb-2 flex items-center justify-between gap-2">
+    <div className="relative overflow-hidden rounded-2xl border border-emerald-500/25 bg-zinc-950/85 p-4 shadow-[0_0_40px_-20px_rgba(62,207,142,0.3)] backdrop-blur-md">
+      {/* Header with Radar / Score Bars Toggle */}
+      <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <Compass className="h-4 w-4 shrink-0 text-emerald-400" />
           <span className="truncate text-xs font-semibold uppercase tracking-wider text-emerald-300">
-            Vector Proximity Radar
+            Vector Proximity Space
           </span>
         </div>
-        <span className="shrink-0 rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
-          {telemetry
-            ? `${telemetry.dimensions ?? 384}d ${telemetry.searchMode}`
-            : '384d cosine'}
-        </span>
+
+        <div className="flex shrink-0 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5">
+          <button
+            type="button"
+            onClick={() => setChartMode('radar')}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
+              chartMode === 'radar'
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <Radar className="h-3 w-3" />
+            Radar
+          </button>
+          <button
+            type="button"
+            onClick={() => setChartMode('bars')}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-semibold transition-colors ${
+              chartMode === 'bars'
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <BarChart3 className="h-3 w-3" />
+            Scores
+          </button>
+        </div>
       </div>
 
-      <div className="relative mx-auto aspect-square w-full max-w-[360px]">
-        <svg viewBox="0 0 400 400" className="h-full w-full select-none">
-          <defs>
-            <radialGradient id="radarGlow" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#3ecf8e" stopOpacity="0.24" />
-              <stop offset="60%" stopColor="#3ecf8e" stopOpacity="0.06" />
-              <stop offset="100%" stopColor="#3ecf8e" stopOpacity="0" />
-            </radialGradient>
-            <linearGradient id="sweepGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#3ecf8e" stopOpacity="0.32" />
-              <stop offset="100%" stopColor="#3ecf8e" stopOpacity="0" />
-            </linearGradient>
-          </defs>
+      {chartMode === 'radar' ? (
+        <div className="relative mx-auto aspect-square w-full max-w-[380px]">
+          <svg viewBox="0 0 400 400" className="h-full w-full select-none">
+            <defs>
+              <radialGradient id="radarCoreGlow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor="#3ecf8e" stopOpacity="0.26" />
+                <stop offset="45%" stopColor="#14b8a6" stopOpacity="0.08" />
+                <stop offset="100%" stopColor="#3ecf8e" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id="radarSweepGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#3ecf8e" stopOpacity="0.34" />
+                <stop offset="100%" stopColor="#3ecf8e" stopOpacity="0" />
+              </linearGradient>
+              <filter id="nodeGlow" x="-40%" y="-40%" width="180%" height="180%">
+                <feGaussianBlur stdDeviation="2.5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
 
-          {/* Ambient glow */}
-          <circle cx="200" cy="200" r="174" fill="url(#radarGlow)" />
+            {/* Ambient glow */}
+            <circle cx="200" cy="200" r="174" fill="url(#radarCoreGlow)" />
 
-          {/* Concentric similarity rings */}
-          {[46, 88, 130, 172].map((r, i) => (
-            <g key={r}>
+            {/* Precision outer degree ticks */}
+            {DEGREE_TICKS.map((deg) => {
+              const rad = (deg * Math.PI) / 180
+              const isMajor = deg % 90 === 0
+              const r1 = isMajor ? 164 : 167
+              const r2 = 173
+              return (
+                <line
+                  key={deg}
+                  x1={200 + Math.cos(rad) * r1}
+                  y1={200 + Math.sin(rad) * r1}
+                  x2={200 + Math.cos(rad) * r2}
+                  y2={200 + Math.sin(rad) * r2}
+                  stroke="#3ecf8e"
+                  strokeOpacity={isMajor ? 0.42 : 0.16}
+                  strokeWidth={isMajor ? 1.3 : 0.8}
+                />
+              )
+            })}
+
+            {/* Concentric similarity rings with live % labels */}
+            {ringLabels.map((ring, i) => (
+              <g key={ring.r}>
+                <circle
+                  cx="200"
+                  cy="200"
+                  r={ring.r}
+                  fill="none"
+                  stroke="#3ecf8e"
+                  strokeOpacity={i === 0 ? 0.34 : 0.15}
+                  strokeDasharray={i % 2 === 1 ? '3 4' : undefined}
+                  strokeWidth={i === 0 ? 1.2 : 1}
+                />
+                {ring.label && (
+                  <text
+                    x="204"
+                    y={200 - ring.r + 11}
+                    fill="#6ee7b7"
+                    fillOpacity={i === 0 ? 0.72 : 0.45}
+                    fontSize="8.5"
+                    fontFamily="JetBrains Mono"
+                  >
+                    {ring.label}
+                  </text>
+                )}
+              </g>
+            ))}
+
+            {/* Crosshair axes */}
+            <line x1="26" y1="200" x2="374" y2="200" stroke="#3ecf8e" strokeOpacity="0.1" />
+            <line x1="200" y1="26" x2="200" y2="374" stroke="#3ecf8e" strokeOpacity="0.1" />
+
+            {/* Quadrant sector corner labels */}
+            {SECTORS.map((sector) => {
+              const isActiveSector = activeNode?.sectorId === sector.id
+              return (
+                <text
+                  key={sector.id}
+                  x={sector.labelX}
+                  y={sector.labelY}
+                  textAnchor={sector.textAnchor}
+                  fill={isActiveSector ? sector.color : '#a1a1aa'}
+                  fillOpacity={isActiveSector ? 0.95 : 0.45}
+                  fontSize="8.5"
+                  fontWeight="700"
+                  fontFamily="JetBrains Mono"
+                  letterSpacing="0.06em"
+                >
+                  {sector.label}
+                </text>
+              )
+            })}
+
+            {/* Animated radar sweep */}
+            <g className="animate-radar-sweep">
+              <path
+                d="M200,200 L200,30 A170,170 0 0,1 320,80 Z"
+                fill="url(#radarSweepGrad)"
+                opacity={isSearching ? 0.95 : 0.38}
+              />
+              <line
+                x1="200"
+                y1="200"
+                x2="200"
+                y2="30"
+                stroke="#3ecf8e"
+                strokeOpacity="0.5"
+                strokeWidth="1.2"
+              />
+            </g>
+
+            {/* Constellation neighbor links within each sector */}
+            {clusterLinks.map((link) => (
+              <line
+                key={link.id}
+                x1={link.x1}
+                y1={link.y1}
+                x2={link.x2}
+                y2={link.y2}
+                stroke={link.color}
+                strokeOpacity="0.14"
+                strokeWidth="1"
+                strokeDasharray="2 3"
+                style={NODE_TRANSITION_STYLE}
+              />
+            ))}
+
+            {/* Vector rays from center query to each matched repo */}
+            {plottedNodes.map((node) => {
+              const isHighlighted =
+                node.repo.id === hoveredId || node.repo.id === selectedRepoId
+              return (
+                <line
+                  key={`ray-${node.repo.id}`}
+                  x1="200"
+                  y1="200"
+                  x2={node.x}
+                  y2={node.y}
+                  stroke={isHighlighted ? node.sectorColor : '#3ecf8e'}
+                  strokeOpacity={isHighlighted ? 0.85 : node.rank === 1 ? 0.35 : 0.16}
+                  strokeWidth={isHighlighted ? 2 : node.rank === 1 ? 1.4 : 0.9}
+                  style={NODE_TRANSITION_STYLE}
+                />
+              )
+            })}
+
+            {/* Repository nodes */}
+            {plottedNodes.map((node) => {
+              const isHighlighted =
+                node.repo.id === hoveredId || node.repo.id === selectedRepoId
+              const isCompared = comparedSet.has(node.repo.id)
+              const isTop = node.rank === 1 && node.pct !== null
+              const color =
+                node.pct === null
+                  ? node.sectorColor
+                  : node.pct >= 84
+                    ? '#3ecf8e'
+                    : node.pct >= 78
+                      ? '#22d3ee'
+                      : '#fbbf24'
+              const r = nodeRadiusFromStars(node.repo.stars, isTop, isHighlighted)
+
+              return (
+                <g
+                  key={node.repo.id}
+                  className="cursor-pointer"
+                  onMouseEnter={() => setHoveredId(node.repo.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() => {
+                    onSelectRepo(node.repo)
+                    onFocusCard?.(node.repo)
+                  }}
+                >
+                  {(isHighlighted || isTop) && (
+                    <circle
+                      cx={node.x}
+                      cy={node.y}
+                      r={r + 7}
+                      fill={color}
+                      fillOpacity={isHighlighted ? 0.24 : 0.14}
+                      style={NODE_TRANSITION_STYLE}
+                    />
+                  )}
+                  {isCompared && (
+                    <circle
+                      cx={node.x}
+                      cy={node.y}
+                      r={r + 5}
+                      fill="none"
+                      stroke="#22d3ee"
+                      strokeWidth="1.5"
+                      strokeDasharray="3 2"
+                      style={NODE_TRANSITION_STYLE}
+                    />
+                  )}
+                  <circle
+                    cx={node.x}
+                    cy={node.y}
+                    r={r}
+                    fill={color}
+                    stroke="#070b0a"
+                    strokeWidth="2"
+                    filter={isHighlighted || isTop ? 'url(#nodeGlow)' : undefined}
+                    style={NODE_TRANSITION_STYLE}
+                  />
+
+                  {/* Crisp label (always show for top 6 or highlighted to prevent clutter) */}
+                  {(isHighlighted || node.rank <= 6) && (
+                    <g style={NODE_TRANSITION_STYLE}>
+                      {isHighlighted && (
+                        <rect
+                          x={node.x - 46}
+                          y={node.labelY - 9}
+                          width="92"
+                          height="14"
+                          rx="4"
+                          fill="#090d0c"
+                          fillOpacity="0.92"
+                          stroke={color}
+                          strokeOpacity="0.55"
+                          strokeWidth="0.8"
+                        />
+                      )}
+                      <text
+                        x={node.x}
+                        y={node.labelY}
+                        textAnchor="middle"
+                        fill={isHighlighted ? '#f4f4f5' : '#cbd5e1'}
+                        fontSize={isHighlighted ? '9.5' : '8.5'}
+                        fontWeight={isHighlighted || isTop ? '700' : '500'}
+                        fontFamily="JetBrains Mono"
+                      >
+                        {node.repo.name.slice(0, 12)}
+                        {isHighlighted && node.pct !== null ? ` ${node.pct}%` : ''}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              )
+            })}
+
+            {/* Center query vector node */}
+            {isSearching && (
               <circle
                 cx="200"
                 cy="200"
-                r={r}
+                r="24"
                 fill="none"
                 stroke="#3ecf8e"
-                strokeOpacity={i === 0 ? 0.3 : 0.14}
-                strokeDasharray={i % 2 === 1 ? '4 4' : undefined}
-                strokeWidth="1"
+                strokeOpacity="0.75"
+                strokeWidth="1.5"
+                className="animate-pulse-ring"
               />
-            </g>
-          ))}
+            )}
+            <circle cx="200" cy="200" r="15" fill="#3ecf8e" fillOpacity="0.22" />
+            <circle cx="200" cy="200" r="6.5" fill="#3ecf8e" stroke="#ecfdf5" strokeWidth="2" />
+          </svg>
 
-          {/* Crosshair axes */}
-          <line x1="200" y1="24" x2="200" y2="376" stroke="#3ecf8e" strokeOpacity="0.09" />
-          <line x1="24" y1="200" x2="376" y2="200" stroke="#3ecf8e" strokeOpacity="0.09" />
+          {/* Compact Legend Bar */}
+          <div className="mt-1 flex items-center justify-center gap-3 font-mono text-[10px] text-zinc-400">
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              &ge;84%
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-cyan-400" />
+              78-83%
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-amber-400" />
+              &lt;78%
+            </span>
+            <span className="text-zinc-600">|</span>
+            <span>size = stars</span>
+          </div>
+        </div>
+      ) : (
+        /* Score Distribution Bar Chart View */
+        <div className="max-h-[360px] space-y-2 overflow-y-auto pr-1">
+          {plottedNodes.length === 0 ? (
+            <p className="py-10 text-center text-xs text-zinc-500">
+              No repositories plotted yet.
+            </p>
+          ) : (
+            plottedNodes.map((node) => {
+              const isHighlighted =
+                node.repo.id === hoveredId || node.repo.id === selectedRepoId
+              const widthPct = node.pct !== null ? Math.max(12, node.pct) : 65
+              const barColor =
+                node.pct === null
+                  ? 'from-emerald-500 to-teal-400'
+                  : node.pct >= 84
+                    ? 'from-emerald-500 to-teal-300'
+                    : node.pct >= 78
+                      ? 'from-cyan-500 to-sky-300'
+                      : 'from-amber-500 to-yellow-300'
 
-          {/* Ecosystem quadrant corner labels */}
-          {SECTORS.map((sector) => {
-            const isActiveSector = activeNode?.sectorId === sector.id
-            return (
-              <text
-                key={sector.id}
-                x={sector.labelX}
-                y={sector.labelY}
-                textAnchor={sector.textAnchor}
-                fill={isActiveSector ? '#6ee7b7' : '#a1a1aa'}
-                fillOpacity={isActiveSector ? 0.85 : 0.45}
-                fontSize="9"
-                fontWeight="600"
-                fontFamily="JetBrains Mono"
-                letterSpacing="0.04em"
-              >
-                {sector.label}
-              </text>
-            )
-          })}
-
-          {/* Ring labels */}
-          <text x="204" y="152" fill="#6ee7b7" fillOpacity="0.55" fontSize="9" fontFamily="JetBrains Mono">
-            Closest
-          </text>
-          <text x="204" y="68" fill="#6ee7b7" fillOpacity="0.4" fontSize="9" fontFamily="JetBrains Mono">
-            Broader
-          </text>
-
-          {/* Animated radar sweep */}
-          <g className="animate-radar-sweep">
-            <path
-              d="M200,200 L200,28 A172,172 0 0,1 322,78 Z"
-              fill="url(#sweepGrad)"
-              opacity={isSearching ? 0.9 : 0.45}
-            />
-            <line x1="200" y1="200" x2="200" y2="28" stroke="#3ecf8e" strokeOpacity="0.55" strokeWidth="1.2" />
-          </g>
-
-          {/* Vector rays from query center to each match */}
-          {plottedNodes.map((node) => {
-            const isHighlighted =
-              node.repo.id === hoveredId || node.repo.id === selectedRepoId
-            return (
-              <line
-                key={`ray-${node.repo.id}`}
-                x1="200"
-                y1="200"
-                x2={node.x}
-                y2={node.y}
-                stroke={isHighlighted ? '#5eead4' : '#3ecf8e'}
-                strokeOpacity={isHighlighted ? 0.75 : 0.18}
-                strokeWidth={isHighlighted ? 1.8 : 1}
-                style={NODE_TRANSITION_STYLE}
-              />
-            )
-          })}
-
-          {/* Repository nodes */}
-          {plottedNodes.map((node) => {
-            const isHighlighted =
-              node.repo.id === hoveredId || node.repo.id === selectedRepoId
-            const isCompared = comparedSet.has(node.repo.id)
-            const color =
-              node.pct === null
-                ? '#3ecf8e'
-                : node.pct >= 84
-                  ? '#3ecf8e'
-                  : node.pct >= 78
-                    ? '#22d3ee'
-                    : '#fbbf24'
-
-            return (
-              <g
-                key={node.repo.id}
-                className="cursor-pointer"
-                onMouseEnter={() => setHoveredId(node.repo.id)}
-                onMouseLeave={() => setHoveredId(null)}
-                onClick={() => {
-                  onSelectRepo(node.repo)
-                  onFocusCard?.(node.repo)
-                }}
-              >
-                {isHighlighted && (
-                  <circle
-                    cx={node.x}
-                    cy={node.y}
-                    r="14"
-                    fill={color}
-                    fillOpacity="0.18"
-                    style={NODE_TRANSITION_STYLE}
-                  />
-                )}
-                {isCompared && (
-                  <circle
-                    cx={node.x}
-                    cy={node.y}
-                    r="11"
-                    fill="none"
-                    stroke="#22d3ee"
-                    strokeWidth="1.5"
-                    strokeDasharray="3 2"
-                    style={NODE_TRANSITION_STYLE}
-                  />
-                )}
-                <circle
-                  cx={node.x}
-                  cy={node.y}
-                  r={isHighlighted ? 7.5 : 5.5}
-                  fill={color}
-                  stroke="#070b0a"
-                  strokeWidth="2"
-                  style={NODE_TRANSITION_STYLE}
-                />
-                <text
-                  x={node.x}
-                  y={node.y - 10}
-                  textAnchor="middle"
-                  fill={isHighlighted ? '#f4f4f5' : '#a1a1aa'}
-                  fontSize={isHighlighted ? '10.5' : '9'}
-                  fontWeight={isHighlighted ? '600' : '500'}
-                  fontFamily="JetBrains Mono"
-                  style={NODE_TRANSITION_STYLE}
+              return (
+                <button
+                  key={node.repo.id}
+                  type="button"
+                  onMouseEnter={() => setHoveredId(node.repo.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() => {
+                    onSelectRepo(node.repo)
+                    onFocusCard?.(node.repo)
+                  }}
+                  className={`w-full rounded-xl border px-3 py-2 text-left transition-colors ${
+                    isHighlighted
+                      ? 'border-emerald-500/50 bg-emerald-500/10'
+                      : 'border-zinc-800/80 bg-zinc-900/50 hover:border-zinc-700'
+                  }`}
                 >
-                  {node.repo.name.slice(0, 14)}
-                </text>
-              </g>
-            )
-          })}
-
-          {/* Center query vector node */}
-          {isSearching && (
-            <circle
-              cx="200"
-              cy="200"
-              r="22"
-              fill="none"
-              stroke="#3ecf8e"
-              strokeOpacity="0.7"
-              strokeWidth="1.5"
-              className="animate-pulse-ring"
-            />
+                  <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                    <span className="truncate font-semibold text-zinc-200">
+                      <span className="mr-1.5 text-zinc-500">#{node.rank}</span>
+                      {node.repo.full_name}
+                    </span>
+                    <span className="shrink-0 font-bold text-emerald-300">
+                      {node.pct !== null ? `${node.pct}%` : `★ ${formatCompact(node.repo.stars)}`}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className={`h-full rounded-full bg-gradient-to-r transition-all duration-500 ${barColor}`}
+                      style={{ width: `${widthPct}%` }}
+                    />
+                  </div>
+                </button>
+              )
+            })
           )}
-          <circle cx="200" cy="200" r="14" fill="#3ecf8e" fillOpacity="0.2" />
-          <circle cx="200" cy="200" r="6" fill="#3ecf8e" stroke="#ecfdf5" strokeWidth="2" />
-        </svg>
-      </div>
+        </div>
+      )}
 
       {/* Active Node Inspector Footer */}
-      <div className="mt-2 rounded-xl border border-zinc-800/90 bg-zinc-900/70 px-3 py-2.5">
+      <div className="mt-3 rounded-xl border border-zinc-800/90 bg-zinc-900/75 px-3 py-2.5">
         {activeNode ? (
           <div>
             <div className="flex items-center justify-between gap-2">
@@ -470,13 +691,13 @@ export function VectorRadar({
                 <div className="flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                   <p className="truncate font-mono text-xs font-semibold text-zinc-100">
-                    {activeNode.repo.full_name}
+                    #{activeNode.rank} {activeNode.repo.full_name}
                   </p>
                 </div>
                 <p className="mt-0.5 truncate text-[11px] text-zinc-400">
                   Center: <span className="text-zinc-300">{centerLabel}</span>
-                  <span className="mx-1.5 text-zinc-600">·</span>
-                  <span className="text-emerald-300/80">{activeNode.sectorLabel}</span>
+                  <span className="mx-1.5 text-zinc-600">&middot;</span>
+                  <span style={{ color: activeNode.sectorColor }}>{activeNode.sectorLabel}</span>
                 </p>
               </div>
               <div className="shrink-0 text-right">

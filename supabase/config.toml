@@ -1,0 +1,22 @@
+project_id = "reporadar"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[auth]
+enabled = true
+enable_signup = true
+enable_anonymous_sign_ins = true
+
+[functions.semantic-search]
+verify_jwt = false
+
+[functions.index-repo]
+verify_jwt = false
+
+[functions.seed-repos]
+verify_jwt = false

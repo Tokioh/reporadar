@@ -18,6 +18,7 @@ Deno.serve(async (req) => {
       typeof body.matchCount === 'number' ? Math.max(1, Math.min(40, Math.floor(body.matchCount))) : 20
     const language = typeof body.language === 'string' && body.language.trim() ? body.language.trim() : null
     const minStars = typeof body.minStars === 'number' && body.minStars > 0 ? Math.floor(body.minStars) : 0
+    const logSearch = body.logSearch !== false
 
     if (!query || query.length < 2) {
       return jsonResponse({ error: 'Please provide a search description (at least 2 characters).' }, 400)
@@ -45,13 +46,15 @@ Deno.serve(async (req) => {
     const results = data ?? []
     const top = results[0] ?? null
 
-    // Record live search pulse (non-blocking best-effort)
-    await supabase.from('search_logs').insert({
-      query: query.slice(0, 200),
-      result_count: results.length,
-      top_match_name: top?.full_name ?? null,
-      top_similarity: top?.similarity ?? null,
-    })
+    // Record live search pulse (non-blocking best-effort) unless explicitly suppressed (e.g., auto-showcase)
+    if (logSearch) {
+      await supabase.from('search_logs').insert({
+        query: query.slice(0, 200),
+        result_count: results.length,
+        top_match_name: top?.full_name ?? null,
+        top_similarity: top?.similarity ?? null,
+      })
+    }
 
     const latencyMs = Math.round(performance.now() - startedAt)
 

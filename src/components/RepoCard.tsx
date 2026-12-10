@@ -1,24 +1,38 @@
+import { Fragment, useMemo, useState } from 'react'
 import {
   ArrowUpRight,
   Bookmark,
   BookmarkCheck,
+  ChevronDown,
+  ChevronUp,
+  CircleDot,
+  ExternalLink,
+  FileText,
   Flame,
+  GitCompareArrows,
   GitFork,
   Radar,
   Scale,
+  Sparkles,
   Star,
 } from 'lucide-react'
+import { computeMatchSignals, highlightTextParts } from '../lib/matchSignals'
 import type { Repository } from '../types'
 
-interface RepoCardProps {
+export interface RepoCardProps {
   repo: Repository
   isSelected: boolean
   isSaved: boolean
   isUpvoted: boolean
+  isCompared?: boolean
+  compareDisabled?: boolean
+  activeQuery?: string
+  referenceRepo?: Repository | null
   onSelect: () => void
   onFindSimilar: (repo: Repository) => void
   onToggleSave: (repo: Repository) => void
   onToggleUpvote: (repo: Repository) => void
+  onToggleCompare?: (repo: Repository) => void
   onTopicClick: (topic: string) => void
 }
 
@@ -43,19 +57,71 @@ function formatCompact(n: number): string {
   return String(n)
 }
 
+function HighlightedText({
+  text,
+  keywords,
+}: {
+  text: string
+  keywords: string[]
+}) {
+  const parts = highlightTextParts(text, keywords)
+  return (
+    <>
+      {parts.map((part, idx) =>
+        part.match ? (
+          <mark
+            key={idx}
+            className="rounded bg-emerald-500/20 px-0.5 text-emerald-200"
+          >
+            {part.text}
+          </mark>
+        ) : (
+          <Fragment key={idx}>{part.text}</Fragment>
+        ),
+      )}
+    </>
+  )
+}
+
 export function RepoCard({
   repo,
   isSelected,
   isSaved,
   isUpvoted,
+  isCompared = false,
+  compareDisabled = false,
+  activeQuery,
+  referenceRepo,
   onSelect,
   onFindSimilar,
   onToggleSave,
   onToggleUpvote,
+  onToggleCompare,
   onTopicClick,
 }: RepoCardProps) {
+  const [showReadme, setShowReadme] = useState(false)
+
   const hasSim = typeof repo.similarity === 'number'
-  const simPct = hasSim ? Math.max(1, Math.min(99, Math.round((repo.similarity ?? 0) * 100))) : null
+  const simPct = hasSim
+    ? Math.max(1, Math.min(99, Math.round((repo.similarity ?? 0) * 100)))
+    : null
+
+  const signals = useMemo(() => {
+    if (!hasSim) return null
+    const trimmedQuery = activeQuery?.trim()
+    if (!trimmedQuery && !referenceRepo) return null
+    return computeMatchSignals(repo, {
+      query: trimmedQuery || undefined,
+      referenceRepo,
+    })
+  }, [hasSim, activeQuery, referenceRepo, repo])
+
+  const matchedTopicSet = useMemo(
+    () => new Set((signals?.matchedTopics ?? []).map((t) => t.toLowerCase())),
+    [signals],
+  )
+  const highlightKeywords = signals?.matchedKeywords ?? []
+  const hasReadme = Boolean(repo.readme_excerpt?.trim())
 
   const badgeClass =
     simPct !== null
@@ -158,27 +224,144 @@ export function RepoCard({
         </div>
       )}
 
+      {/* Why it matched strip */}
+      {signals && (
+        signals.isSemanticBridge ? (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-violet-500/25 bg-violet-500/10 px-2.5 py-1.5 text-[11px]">
+            <span className="inline-flex items-center gap-1 rounded-md border border-violet-400/35 bg-violet-500/20 px-1.5 py-0.5 font-medium text-violet-200">
+              <Sparkles className="h-3 w-3 shrink-0 text-cyan-300" />
+              Conceptual Vector Match
+            </span>
+            <span className="text-zinc-300">
+              Semantic alignment without exact keyword overlap
+            </span>
+          </div>
+        ) : (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-800/90 bg-zinc-900/60 px-2.5 py-1.5 text-[11px]">
+            <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+              <Sparkles className="h-3 w-3 shrink-0 text-emerald-400" />
+              Why it matched:
+            </span>
+            {signals.matchedTopics.slice(0, 3).map((topic) => (
+              <span
+                key={`signal-topic-${topic}`}
+                className="rounded border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200"
+              >
+                #{topic}
+              </span>
+            ))}
+            {signals.matchedKeywords.slice(0, 4).map((kw) => (
+              <span
+                key={`signal-kw-${kw}`}
+                className="rounded border border-zinc-700/80 bg-zinc-800/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200"
+              >
+                {kw}
+              </span>
+            ))}
+            {signals.sharedLanguage && (
+              <span className="rounded border border-cyan-500/35 bg-cyan-500/15 px-1.5 py-0.5 font-medium text-cyan-200">
+                Same stack
+              </span>
+            )}
+            {signals.matchedTopics.length === 0 &&
+              signals.matchedKeywords.length === 0 &&
+              !signals.sharedLanguage && (
+                <span className="text-zinc-400">{signals.summary}</span>
+              )}
+          </div>
+        )
+      )}
+
       {/* Description */}
       <p className="mt-3 line-clamp-2 text-sm leading-relaxed text-zinc-300">
-        {repo.description || 'No description provided on GitHub.'}
+        {repo.description ? (
+          <HighlightedText text={repo.description} keywords={highlightKeywords} />
+        ) : (
+          'No description provided on GitHub.'
+        )}
       </p>
 
       {/* Topics */}
       {repo.topics && repo.topics.length > 0 && (
         <div className="mt-3 flex flex-wrap gap-1.5">
-          {repo.topics.slice(0, 6).map((topic) => (
-            <button
-              key={topic}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                onTopicClick(topic)
-              }}
-              className="rounded-md border border-zinc-800 bg-zinc-900/90 px-2 py-0.5 font-mono text-[11px] text-zinc-400 transition-colors hover:border-emerald-500/40 hover:text-emerald-300"
+          {repo.topics.slice(0, 6).map((topic) => {
+            const isMatchedTopic = matchedTopicSet.has(topic.toLowerCase())
+            return (
+              <button
+                key={topic}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onTopicClick(topic)
+                }}
+                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                  isMatchedTopic
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:border-emerald-400/60'
+                    : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:border-emerald-500/40 hover:text-emerald-300'
+                }`}
+              >
+                #{topic}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Expandable README / Architecture Excerpt Drawer */}
+      {hasReadme && (
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              setShowReadme((prev) => !prev)
+            }}
+            aria-expanded={showReadme}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100"
+          >
+            <FileText className="h-3 w-3 text-emerald-400" />
+            README
+            {showReadme ? (
+              <ChevronUp className="h-3 w-3 text-zinc-400" />
+            ) : (
+              <ChevronDown className="h-3 w-3 text-zinc-400" />
+            )}
+          </button>
+
+          {showReadme && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="animate-fade-slide-up mt-2 rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-3 text-xs leading-relaxed text-zinc-300"
             >
-              #{topic}
-            </button>
-          ))}
+              <p className="whitespace-pre-line">
+                <HighlightedText
+                  text={repo.readme_excerpt}
+                  keywords={highlightKeywords}
+                />
+              </p>
+              {(repo.homepage_url || repo.open_issues > 0) && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-3 border-t border-zinc-800/80 pt-2 text-[11px] text-zinc-400">
+                  {repo.homepage_url && (
+                    <a
+                      href={repo.homepage_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-emerald-300 transition-colors hover:text-emerald-200"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      Homepage
+                    </a>
+                  )}
+                  {repo.open_issues > 0 && (
+                    <span className="inline-flex items-center gap-1 font-mono text-zinc-400">
+                      <CircleDot className="h-3 w-3 text-amber-400/80" />
+                      {formatCompact(repo.open_issues)} open issues
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -196,7 +379,35 @@ export function RepoCard({
           Find similar repos
         </button>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onToggleCompare && (
+            <button
+              type="button"
+              disabled={Boolean(compareDisabled && !isCompared)}
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggleCompare(repo)
+              }}
+              title={
+                compareDisabled && !isCompared
+                  ? 'Compare tray has 2 repos selected (click to swap or clear)'
+                  : isCompared
+                    ? 'Remove from compare'
+                    : 'Compare repository'
+              }
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                isCompared
+                  ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                  : compareDisabled
+                    ? 'cursor-not-allowed border-zinc-800 bg-zinc-900 text-zinc-500 opacity-50'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-cyan-500/40 hover:text-cyan-200'
+              }`}
+            >
+              <GitCompareArrows className="h-3.5 w-3.5" />
+              {isCompared ? 'Compared' : 'Compare'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={(e) => {

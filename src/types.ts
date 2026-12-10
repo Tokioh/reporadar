@@ -39,3 +39,11 @@ export interface SavedRepositoryRow {
 }
 
 export type ActiveView = 'search' | 'saved'
+
+export interface RepoComparison {
+  cosine_similarity: number
+  shared_topics: string[]
+  unique_to_a: string[]
+  unique_to_b: string[]
+  same_language: boolean
+}

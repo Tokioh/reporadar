@@ -43,7 +43,7 @@ export default function App() {
   const [activeQueryLabel, setActiveQueryLabel] = useState('Featured Catalog')
   const [similarTarget, setSimilarTarget] = useState<Repository | null>(null)
   const [language, setLanguage] = useState('All')
-  const [minSimilarity, setMinSimilarity] = useState(30)
+  const [minSimilarity, setMinSimilarity] = useState(72)
   const [minStars, setMinStars] = useState(0)
 
   // Data state
@@ -646,9 +646,9 @@ export default function App() {
               <span>Min Similarity:</span>
               <input
                 type="range"
-                min={15}
-                max={80}
-                step={5}
+                min={50}
+                max={92}
+                step={2}
                 value={minSimilarity}
                 onChange={(e) => setMinSimilarity(Number(e.target.value))}
                 onMouseUp={() => {

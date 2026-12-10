@@ -424,7 +424,8 @@ Deno.serve(async (req) => {
     const { data: existing } = await supabase.from('repositories').select('full_name')
     const existingSet = new Set((existing ?? []).map((r: { full_name: string }) => r.full_name))
 
-    const toSeed = CURATED_REPOS.filter((r) => !existingSet.has(r.full_name))
+    const allMissing = CURATED_REPOS.filter((r) => !existingSet.has(r.full_name))
+    const toSeed = allMissing.slice(0, 10)
 
     let inserted = 0
     for (const repo of toSeed) {
@@ -461,7 +462,7 @@ Deno.serve(async (req) => {
 
     return jsonResponse({
       seeded: inserted,
-      skipped: CURATED_REPOS.length - toSeed.length,
+      remaining: Math.max(0, allMissing.length - inserted),
       totalCatalog: CURATED_REPOS.length,
       latencyMs,
       model: 'Supabase/gte-small',

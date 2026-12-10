@@ -59,18 +59,18 @@ export function RepoCard({
 
   const badgeClass =
     simPct !== null
-      ? simPct >= 72
+      ? simPct >= 84
         ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-        : simPct >= 55
+        : simPct >= 78
           ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
           : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
       : ''
 
   const barClass =
     simPct !== null
-      ? simPct >= 72
+      ? simPct >= 84
         ? 'from-emerald-500 to-teal-300'
-        : simPct >= 55
+        : simPct >= 78
           ? 'from-cyan-500 to-sky-300'
           : 'from-amber-500 to-yellow-300'
       : ''

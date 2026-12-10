@@ -154,7 +154,7 @@ export function VectorRadar({
             const isHighlighted =
               node.repo.id === hoveredId || node.repo.id === selectedRepoId
             const color =
-              node.pct >= 72 ? '#3ecf8e' : node.pct >= 55 ? '#22d3ee' : '#fbbf24'
+              node.pct >= 84 ? '#3ecf8e' : node.pct >= 78 ? '#22d3ee' : '#fbbf24'
             return (
               <g
                 key={node.repo.id}

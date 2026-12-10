@@ -20,3 +20,6 @@ verify_jwt = false
 
 [functions.seed-repos]
 verify_jwt = false
+
+[functions.mcp]
+verify_jwt = false

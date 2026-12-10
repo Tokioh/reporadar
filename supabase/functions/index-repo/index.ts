@@ -7,6 +7,10 @@ import {
   parseGitHubRepoInput,
 } from '../_shared/embed.ts'
 
+const REPO_COLUMNS =
+  'id, full_name, owner, name, description, readme_excerpt, html_url, homepage_url, avatar_url, language, topics, stars, forks, open_issues, license, upvotes_count, created_at'
+const CACHE_TTL_MS = 15 * 60 * 1000
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -17,6 +21,7 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json()
     const rawInput = typeof body.repoUrl === 'string' ? body.repoUrl : ''
+    const forceRefresh = body.forceRefresh === true
     const parsed = parseGitHubRepoInput(rawInput)
 
     if (!parsed) {
@@ -24,6 +29,41 @@ Deno.serve(async (req) => {
         { error: 'Enter a valid GitHub URL or owner/repo (e.g. supabase/supabase).' },
         400
       )
+    }
+
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')!
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? serviceRoleKey
+    const adminClient = createClient(supabaseUrl, serviceRoleKey)
+
+    const escapedFullName = `${parsed.owner}/${parsed.name}`.replace(/[%_\\]/g, '\\$&')
+    const { data: existing } = await adminClient
+      .from('repositories')
+      .select(`${REPO_COLUMNS}, updated_at`)
+      .ilike('full_name', escapedFullName)
+      .maybeSingle()
+
+    if (
+      existing &&
+      !forceRefresh &&
+      existing.updated_at &&
+      Date.now() - new Date(existing.updated_at).getTime() < CACHE_TTL_MS
+    ) {
+      const { data: similar } = await adminClient.rpc('find_similar_repositories', {
+        target_repo_id: existing.id,
+        match_count: 8,
+      })
+
+      const { updated_at: _updatedAt, ...cachedRepo } = existing
+      const latencyMs = Math.round(performance.now() - startedAt)
+
+      return jsonResponse({
+        repository: cachedRepo,
+        similar: similar ?? [],
+        latencyMs,
+        model: 'Supabase/gte-small',
+        cached: true,
+      })
     }
 
     const ghHeaders: Record<string, string> = {
@@ -39,6 +79,35 @@ Deno.serve(async (req) => {
     const repoRes = await fetch(`https://api.github.com/repos/${parsed.owner}/${parsed.name}`, {
       headers: ghHeaders,
     })
+
+    if (repoRes.status === 403 || repoRes.status === 429) {
+      if (existing) {
+        const { data: similar } = await adminClient.rpc('find_similar_repositories', {
+          target_repo_id: existing.id,
+          match_count: 8,
+        })
+
+        const { updated_at: _updatedAt, ...cachedRepo } = existing
+        const latencyMs = Math.round(performance.now() - startedAt)
+
+        return jsonResponse({
+          repository: cachedRepo,
+          similar: similar ?? [],
+          latencyMs,
+          model: 'Supabase/gte-small',
+          cached: true,
+          rateLimitedFallback: true,
+        })
+      }
+
+      return jsonResponse(
+        {
+          error:
+            'GitHub API rate limit reached temporarily. Try again in a minute or explore already indexed repos.',
+        },
+        429
+      )
+    }
 
     if (repoRes.status === 404) {
       return jsonResponse(
@@ -75,11 +144,6 @@ Deno.serve(async (req) => {
     } catch {
       // Proceed with metadata even if README is absent
     }
-
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!
-    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? serviceRoleKey
-    const adminClient = createClient(supabaseUrl, serviceRoleKey)
 
     // Extract optional authenticated user id for indexed_by attribution
     let indexedBy: string | null = null
@@ -135,9 +199,7 @@ Deno.serve(async (req) => {
         },
         { onConflict: 'full_name' }
       )
-      .select(
-        'id, full_name, owner, name, description, readme_excerpt, html_url, homepage_url, avatar_url, language, topics, stars, forks, open_issues, license, upvotes_count, created_at'
-      )
+      .select(REPO_COLUMNS)
       .single()
 
     if (upsertError || !upserted) {
@@ -158,6 +220,7 @@ Deno.serve(async (req) => {
       similar: similar ?? [],
       latencyMs,
       model: 'Supabase/gte-small',
+      cached: false,
     })
   } catch (err) {
     console.error('index-repo error:', err)

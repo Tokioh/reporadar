@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from '@supabase/supabase-js'
 import {
+  AlertTriangle,
   Bookmark,
   Check,
+  Cpu,
   Database,
   GitBranch,
   GitCompareArrows,
+  Globe,
   Link2,
   Loader2,
   LogIn,
@@ -21,15 +24,53 @@ import {
   Zap,
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
-import type { ActiveView, Repository, SearchLog } from './types'
+import type {
+  ActiveView,
+  Repository,
+  SavedRepoItem,
+  SearchLog,
+  SearchMode,
+  SearchTelemetry,
+} from './types'
 import { VectorRadar } from './components/VectorRadar'
 import { RepoCard } from './components/RepoCard'
-import { IndexRepoModal } from './components/IndexRepoModal'
-import { AuthModal } from './components/AuthModal'
-import { LivePulseSidebar } from './components/LivePulseSidebar'
-import { CompareReposModal } from './components/CompareReposModal'
 import { CompareTray } from './components/CompareTray'
-import { DemoQrModal } from './components/DemoQrModal'
+
+const CompareReposModal = lazy(() =>
+  import('./components/CompareReposModal').then((m) => ({
+    default: m.CompareReposModal,
+  }))
+)
+const DemoQrModal = lazy(() =>
+  import('./components/DemoQrModal').then((m) => ({
+    default: m.DemoQrModal,
+  }))
+)
+const IndexRepoModal = lazy(() =>
+  import('./components/IndexRepoModal').then((m) => ({
+    default: m.IndexRepoModal,
+  }))
+)
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({
+    default: m.AuthModal,
+  }))
+)
+const LivePulseSidebar = lazy(() =>
+  import('./components/LivePulseSidebar').then((m) => ({
+    default: m.LivePulseSidebar,
+  }))
+)
+const SavedCollectionView = lazy(() =>
+  import('./components/SavedCollectionView').then((m) => ({
+    default: m.SavedCollectionView,
+  }))
+)
+const McpModal = lazy(() =>
+  import('./components/McpModal').then((m) => ({
+    default: m.McpModal,
+  }))
+)
 
 const SHOWCASE_QUERY =
   'Postgres vector search, realtime sync, and open source backend platform'
@@ -43,6 +84,28 @@ const EXAMPLE_QUERIES = [
   'Kubernetes observability dashboard, metrics, or automated security scanner',
 ]
 
+const SEARCH_MODE_OPTIONS: ReadonlyArray<{
+  value: SearchMode
+  label: string
+  hint: string
+}> = [
+  {
+    value: 'hybrid',
+    label: 'Hybrid RRF',
+    hint: 'pgvector cosine + Postgres full-text search fused via RRF',
+  },
+  {
+    value: 'semantic',
+    label: 'Semantic',
+    hint: 'Pure 384d gte-small pgvector cosine similarity',
+  },
+  {
+    value: 'keyword',
+    label: 'Keyword',
+    hint: 'Postgres tsvector + GIN exact lexical match only',
+  },
+]
+
 const REPO_COLUMNS =
   'id, full_name, owner, name, description, readme_excerpt, html_url, homepage_url, avatar_url, language, topics, stars, forks, open_issues, license, upvotes_count, created_at'
 
@@ -53,6 +116,10 @@ function normalizeComparePair(
   return [repoA, repoB]
 }
 
+function isSearchMode(value: string | null): value is SearchMode {
+  return value === 'hybrid' || value === 'semantic' || value === 'keyword'
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [activeView, setActiveView] = useState<ActiveView>('search')
@@ -61,6 +128,8 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [activeQueryLabel, setActiveQueryLabel] = useState('Featured Catalog')
   const [similarTarget, setSimilarTarget] = useState<Repository | null>(null)
+  const [searchMode, setSearchMode] = useState<SearchMode>('hybrid')
+  const [autoDiscoverGithub, setAutoDiscoverGithub] = useState(true)
   const [language, setLanguage] = useState('All')
   const [minSimilarity, setMinSimilarity] = useState(72)
   const [minStars, setMinStars] = useState(0)
@@ -69,17 +138,18 @@ export default function App() {
   const [catalogRepos, setCatalogRepos] = useState<Repository[]>([])
   const [results, setResults] = useState<Repository[]>([])
   const [savedIds, setSavedIds] = useState<Set<string>>(new Set())
-  const [savedRepos, setSavedRepos] = useState<Repository[]>([])
+  const [savedItems, setSavedItems] = useState<SavedRepoItem[]>([])
   const [upvotedIds, setUpvotedIds] = useState<Set<string>>(new Set())
   const [recentSearches, setRecentSearches] = useState<SearchLog[]>([])
   const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null)
   const [compareRepos, setCompareRepos] = useState<Repository[]>([])
+  const [newlyDiscoveredNames, setNewlyDiscoveredNames] = useState<string[]>([])
 
-  // Status & Realtime
+  // Status & Telemetry
   const [loadingCatalog, setLoadingCatalog] = useState(isSupabaseConfigured)
   const [searching, setSearching] = useState(false)
   const [seeding, setSeeding] = useState(false)
-  const [latencyMs, setLatencyMs] = useState<number | null>(null)
+  const [searchTelemetry, setSearchTelemetry] = useState<SearchTelemetry | null>(null)
   const [onlineCount, setOnlineCount] = useState(1)
   const [toast, setToast] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -90,6 +160,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [compareModalOpen, setCompareModalOpen] = useState(false)
   const [demoQrModalOpen, setDemoQrModalOpen] = useState(false)
+  const [mcpModalOpen, setMcpModalOpen] = useState(false)
 
   const toastTimerRef = useRef<number | null>(null)
   const copyTimerRef = useRef<number | null>(null)
@@ -106,6 +177,7 @@ export default function App() {
     (patch: {
       mode?: 'clear' | 'search' | 'similar' | 'compare-only'
       q?: string
+      searchMode?: SearchMode
       lang?: string
       minSim?: number
       minStars?: number
@@ -122,15 +194,22 @@ export default function App() {
         params.delete('lang')
         params.delete('minSim')
         params.delete('minStars')
+        params.delete('mode')
       } else if (patch.mode === 'similar' && patch.repo) {
         params.delete('q')
         params.delete('lang')
         params.delete('minSim')
         params.delete('minStars')
+        params.delete('mode')
         params.set('repo', patch.repo)
       } else if (patch.mode === 'search' && patch.q?.trim()) {
         params.delete('repo')
         params.set('q', patch.q.trim())
+        if (patch.searchMode && patch.searchMode !== 'hybrid') {
+          params.set('mode', patch.searchMode)
+        } else {
+          params.delete('mode')
+        }
         if (patch.lang && patch.lang !== 'All') {
           params.set('lang', patch.lang)
         } else {
@@ -202,7 +281,7 @@ export default function App() {
         .from('repositories')
         .select(REPO_COLUMNS)
         .order('stars', { ascending: false })
-        .limit(200),
+        .limit(250),
       supabase
         .from('search_logs')
         .select('id, query, result_count, top_match_name, top_similarity, created_at')
@@ -219,13 +298,15 @@ export default function App() {
     }
   }, [])
 
-  // Load user's saved repos & upvotes
+  // Load user's saved repos (with collection_name & note) & upvotes
   const loadUserInteractions = useCallback(async (uid: string) => {
     if (!isSupabaseConfigured) return
     const [savedRes, upvotesRes] = await Promise.all([
       supabase
         .from('saved_repositories')
-        .select(`repository_id, repositories(${REPO_COLUMNS})`)
+        .select(
+          `id, repository_id, collection_name, note, created_at, repositories(${REPO_COLUMNS})`
+        )
         .eq('user_id', uid)
         .order('created_at', { ascending: false }),
       supabase.from('repo_upvotes').select('repository_id').eq('user_id', uid),
@@ -233,16 +314,28 @@ export default function App() {
 
     if (savedRes.data) {
       const ids = new Set<string>()
-      const repos: Repository[] = []
+      const items: SavedRepoItem[] = []
       for (const row of savedRes.data as unknown as Array<{
+        id: string
         repository_id: string
+        collection_name: string
+        note: string
+        created_at: string
         repositories: Repository | null
       }>) {
         ids.add(row.repository_id)
-        if (row.repositories) repos.push(row.repositories)
+        if (row.repositories) {
+          items.push({
+            ...row.repositories,
+            saved_id: row.id,
+            collection_name: row.collection_name || 'Saved',
+            note: row.note || '',
+            saved_at: row.created_at,
+          })
+        }
       }
       setSavedIds(ids)
-      setSavedRepos(repos)
+      setSavedItems(items)
     }
 
     if (upvotesRes.data) {
@@ -250,7 +343,7 @@ export default function App() {
     }
   }, [])
 
-  // Semantic search via Supabase Edge Function (native gte-small + pgvector)
+  // Hybrid RRF / Semantic / Keyword search + Live GitHub auto-discovery
   const runSemanticSearch = useCallback(
     async (
       searchText: string,
@@ -258,6 +351,9 @@ export default function App() {
         lang?: string
         thresholdPct?: number
         starsMin?: number
+        mode?: SearchMode
+        discoverGithub?: boolean
+        forceGithub?: boolean
         logSearch?: boolean
         skipUrlSync?: boolean
       }
@@ -278,11 +374,15 @@ export default function App() {
       const langValue = opts?.lang ?? language
       const thresholdPct = opts?.thresholdPct ?? minSimilarity
       const starsMin = opts?.starsMin ?? minStars
+      const modeValue = opts?.mode ?? searchMode
+      const discoverFlag = opts?.discoverGithub ?? autoDiscoverGithub
+      const forceGithubFlag = opts?.forceGithub ?? false
 
       if (!opts?.skipUrlSync) {
         syncUrlParams({
           mode: 'search',
           q: cleaned,
+          searchMode: modeValue,
           lang: langValue,
           minSim: thresholdPct,
           minStars: starsMin,
@@ -297,6 +397,9 @@ export default function App() {
             matchCount: 24,
             language: langValue === 'All' ? null : langValue,
             minStars: starsMin,
+            searchMode: modeValue,
+            discoverGithub: discoverFlag,
+            forceGithub: forceGithubFlag,
             logSearch: opts?.logSearch ?? true,
           },
         })
@@ -305,17 +408,52 @@ export default function App() {
         if (data?.error) throw new Error(data.error)
 
         const matched = (data.results ?? []) as Repository[]
+        const newNames = Array.isArray(data.newlyIndexedNames)
+          ? (data.newlyIndexedNames as string[])
+          : []
+
         setResults(matched)
-        setLatencyMs(data.latencyMs ?? null)
         setActiveQueryLabel(`"${cleaned}"`)
         setSelectedRepoId(matched[0]?.id ?? null)
+        setSearchTelemetry({
+          searchMode: isSearchMode(data.searchMode) ? data.searchMode : modeValue,
+          latencyMs: typeof data.latencyMs === 'number' ? data.latencyMs : 0,
+          embedLatencyMs:
+            typeof data.embedLatencyMs === 'number' ? data.embedLatencyMs : undefined,
+          dbLatencyMs: typeof data.dbLatencyMs === 'number' ? data.dbLatencyMs : undefined,
+          dimensions: typeof data.dimensions === 'number' ? data.dimensions : 384,
+          queryVectorPreview: Array.isArray(data.queryVectorPreview)
+            ? (data.queryVectorPreview as number[])
+            : undefined,
+          githubExpanded: Boolean(data.githubExpanded),
+          newlyIndexedCount:
+            typeof data.newlyIndexedCount === 'number' ? data.newlyIndexedCount : newNames.length,
+          newlyIndexedNames: newNames,
+          githubRateLimited: Boolean(data.githubRateLimited),
+        })
+
+        if (newNames.length > 0) {
+          setNewlyDiscoveredNames((prev) => Array.from(new Set([...newNames, ...prev])))
+          setCatalogRepos((prev) => {
+            const byId = new Map(prev.map((r) => [r.id, r]))
+            for (const repo of matched) {
+              if (!byId.has(repo.id)) byId.set(repo.id, repo)
+            }
+            return Array.from(byId.values())
+          })
+          showToast(
+            `Discovered & embedded ${newNames.length} live GitHub ${
+              newNames.length === 1 ? 'repo' : 'repos'
+            }!`
+          )
+        }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Semantic search failed')
       } finally {
         setSearching(false)
       }
     },
-    [language, minSimilarity, minStars, syncUrlParams]
+    [autoDiscoverGithub, language, minSimilarity, minStars, searchMode, showToast, syncUrlParams]
   )
 
   // Repo-to-repo similarity search via Postgres pgvector RPC
@@ -338,10 +476,16 @@ export default function App() {
         })
         if (error) throw error
         const matched = (data ?? []) as Repository[]
+        const totalMs = Math.round(performance.now() - started)
         setResults(matched)
-        setLatencyMs(Math.round(performance.now() - started))
         setActiveQueryLabel(`Similar to ${repo.full_name}`)
         setSelectedRepoId(matched[0]?.id ?? null)
+        setSearchTelemetry({
+          searchMode: 'semantic',
+          latencyMs: totalMs,
+          dbLatencyMs: totalMs,
+          dimensions: 384,
+        })
       } catch (err) {
         setErrorMsg(
           err instanceof Error ? err.message : 'Could not compute similar repositories'
@@ -369,7 +513,7 @@ export default function App() {
         loadUserInteractions(current.id)
       } else {
         setSavedIds(new Set())
-        setSavedRepos([])
+        setSavedItems([])
         setUpvotedIds(new Set())
       }
     })
@@ -408,6 +552,7 @@ export default function App() {
         const compareParam = params.get('compare')
         const repoParam = params.get('repo')
         const qParam = params.get('q')
+        const modeParam = params.get('mode')
         const langParam = params.get('lang')
         const minSimParam = Number(params.get('minSim'))
         const minStarsParam = Number(params.get('minStars'))
@@ -417,7 +562,7 @@ export default function App() {
             .from('repositories')
             .select(REPO_COLUMNS)
             .order('stars', { ascending: false })
-            .limit(200),
+            .limit(250),
           supabase
             .from('search_logs')
             .select('id, query, result_count, top_match_name, top_similarity, created_at')
@@ -466,6 +611,7 @@ export default function App() {
         }
 
         if (qParam && qParam.trim()) {
+          const safeMode: SearchMode = isSearchMode(modeParam) ? modeParam : 'hybrid'
           const safeLang = langParam?.trim() || 'All'
           const safeMinSim =
             Number.isFinite(minSimParam) && minSimParam >= 50 && minSimParam <= 92
@@ -476,24 +622,29 @@ export default function App() {
               ? Math.floor(minStarsParam)
               : 0
 
+          setSearchMode(safeMode)
           setLanguage(safeLang)
           setMinSimilarity(safeMinSim)
           setMinStars(safeMinStars)
           await runSemanticSearch(qParam, {
+            mode: safeMode,
             lang: safeLang,
             thresholdPct: safeMinSim,
             starsMin: safeMinStars,
+            discoverGithub: false,
             logSearch: false,
             skipUrlSync: true,
           })
           return
         }
 
-        // First-3-Seconds "Wow" Showcase on fresh arrival
+        // First-3-Seconds "Wow" Showcase on fresh arrival (no search_logs spam, no extra GitHub call)
         await runSemanticSearch(SHOWCASE_QUERY, {
+          mode: 'hybrid',
           lang: 'All',
           thresholdPct: 72,
           starsMin: 0,
+          discoverGithub: false,
           logSearch: false,
           skipUrlSync: true,
         })
@@ -531,7 +682,7 @@ export default function App() {
         { event: 'UPDATE', schema: 'public', table: 'repositories' },
         (payload) => {
           const updated = payload.new as Repository
-          const patch = (list: Repository[]) =>
+          const patch = <T extends Repository>(list: T[]): T[] =>
             list.map((r) =>
               r.id === updated.id
                 ? { ...r, upvotes_count: updated.upvotes_count, stars: updated.stars }
@@ -539,7 +690,7 @@ export default function App() {
             )
           setCatalogRepos(patch)
           setResults(patch)
-          setSavedRepos(patch)
+          setSavedItems(patch)
           setCompareRepos(patch)
         }
       )
@@ -622,23 +773,70 @@ export default function App() {
             next.delete(repo.id)
             return next
           })
-          setSavedRepos((prev) => prev.filter((r) => r.id !== repo.id))
+          setSavedItems((prev) => prev.filter((r) => r.id !== repo.id))
           showToast(`Removed ${repo.full_name} from Saved`)
         }
       } else {
-        const { error } = await supabase.from('saved_repositories').insert({
-          user_id: activeUser.id,
-          repository_id: repo.id,
-          collection_name: 'Saved',
-        })
+        const { data, error } = await supabase
+          .from('saved_repositories')
+          .insert({
+            user_id: activeUser.id,
+            repository_id: repo.id,
+            collection_name: 'Saved',
+            note: '',
+          })
+          .select('id, collection_name, note, created_at')
+          .single()
         if (!error) {
           setSavedIds((prev) => new Set(prev).add(repo.id))
-          setSavedRepos((prev) => [repo, ...prev.filter((r) => r.id !== repo.id)])
+          const savedItem: SavedRepoItem = {
+            ...repo,
+            saved_id: data?.id ?? repo.id,
+            collection_name: data?.collection_name ?? 'Saved',
+            note: data?.note ?? '',
+            saved_at: data?.created_at ?? new Date().toISOString(),
+          }
+          setSavedItems((prev) => [savedItem, ...prev.filter((r) => r.id !== repo.id)])
           showToast(`Saved ${repo.full_name} to your collection`)
         }
       }
     },
     [ensureSession, savedIds, showToast]
+  )
+
+  const handleUpdateSavedMeta = useCallback(
+    async (repoId: string, collectionName: string, note: string): Promise<boolean> => {
+      const activeUser = await ensureSession()
+      if (!activeUser) return false
+
+      const cleanCollection = collectionName.trim() || 'Saved'
+      const cleanNote = note.trim()
+
+      const { error } = await supabase
+        .from('saved_repositories')
+        .update({
+          collection_name: cleanCollection,
+          note: cleanNote,
+        })
+        .eq('user_id', activeUser.id)
+        .eq('repository_id', repoId)
+
+      if (error) {
+        showToast(error.message)
+        return false
+      }
+
+      setSavedItems((prev) =>
+        prev.map((item) =>
+          item.id === repoId
+            ? { ...item, collection_name: cleanCollection, note: cleanNote }
+            : item
+        )
+      )
+      showToast(`Updated "${cleanCollection}" stack note`)
+      return true
+    },
+    [ensureSession, showToast]
   )
 
   const handleToggleUpvote = useCallback(
@@ -694,12 +892,18 @@ export default function App() {
     setQuery('')
     setSimilarTarget(null)
     setActiveQueryLabel('Featured Catalog')
-    setLatencyMs(null)
+    setSearchTelemetry(null)
     setErrorMsg(null)
     setResults(catalogRepos)
     setSelectedRepoId(catalogRepos[0]?.id ?? null)
     syncUrlParams({ mode: 'clear' })
   }, [catalogRepos, syncUrlParams])
+
+  const handleFocusCard = useCallback((repo: Repository) => {
+    if (typeof document === 'undefined') return
+    const el = document.getElementById(`repo-card-${repo.id}`)
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [])
 
   // Compare selection handlers
   const handleToggleCompare = useCallback(
@@ -736,7 +940,7 @@ export default function App() {
   }, [catalogRepos])
 
   const displayedRepos = useMemo(() => {
-    if (activeView === 'saved') return savedRepos
+    if (activeView === 'saved') return savedItems
     if (!similarTarget && !query.trim()) {
       return catalogRepos.filter((r) => {
         if (language !== 'All' && (r.language ?? '').toLowerCase() !== language.toLowerCase()) {
@@ -747,7 +951,7 @@ export default function App() {
       })
     }
     return results
-  }, [activeView, savedRepos, similarTarget, query, catalogRepos, language, minStars, results])
+  }, [activeView, savedItems, similarTarget, query, catalogRepos, language, minStars, results])
 
   const recentIndexedRepos = useMemo(
     () =>
@@ -761,10 +965,10 @@ export default function App() {
     const map = new Map<string, Repository>()
     for (const r of catalogRepos) map.set(r.id, r)
     for (const r of results) map.set(r.id, r)
-    for (const r of savedRepos) map.set(r.id, r)
+    for (const r of savedItems) map.set(r.id, r)
     for (const r of compareRepos) map.set(r.id, r)
     return Array.from(map.values())
-  }, [catalogRepos, results, savedRepos, compareRepos])
+  }, [catalogRepos, results, savedItems, compareRepos])
 
   const openCompareModal = useCallback(() => {
     let pair: [Repository, Repository] | null = null
@@ -799,6 +1003,11 @@ export default function App() {
     [compareRepos]
   )
 
+  const newlyDiscoveredSet = useMemo(
+    () => new Set(newlyDiscoveredNames),
+    [newlyDiscoveredNames]
+  )
+
   return (
     <div className="min-h-screen bg-[#070b0a] bg-radar-grid text-zinc-100">
       {/* Sticky Top Navbar */}
@@ -822,7 +1031,7 @@ export default function App() {
                 </span>
               </div>
               <p className="hidden text-[11px] text-zinc-400 md:block">
-                Semantic GitHub Discovery &bull; Supabase Edge AI
+                Hybrid Semantic + GitHub Discovery &bull; Supabase Edge AI
               </p>
             </div>
           </button>
@@ -845,6 +1054,16 @@ export default function App() {
                   {compareRepos.length}/2
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMcpModalOpen(true)}
+              title="Connect RepoRadar Remote MCP Server to Codex, Claude Code, Cursor, or Antigravity"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400/70 hover:bg-emerald-500/20 sm:px-3"
+            >
+              <Cpu className="h-3.5 w-3.5 text-emerald-300" />
+              <span>MCP</span>
             </button>
 
             <button
@@ -925,7 +1144,7 @@ export default function App() {
               <span className="font-mono font-semibold">pgvector (384d)</span>
             </span>
             <span className="text-emerald-500/50">&bull;</span>
-            <span className="font-mono">Supabase.ai gte-small</span>
+            <span className="font-mono">Hybrid RRF + Live GitHub</span>
           </div>
 
           <h1 className="text-3xl font-extrabold tracking-tight text-zinc-50 sm:text-5xl">
@@ -935,9 +1154,9 @@ export default function App() {
             </span>
           </h1>
           <p className="mx-auto mt-3 max-w-2xl text-sm text-zinc-400 sm:text-base">
-            Describe the architecture, stack, or problem in plain language. RepoRadar embeds your
-            intent inside Supabase Edge Functions and ranks matching repositories by real cosine
-            similarity.
+            Describe any topic, stack, or idea in plain language. RepoRadar fuses{' '}
+            <span className="text-zinc-200">pgvector</span> cosine similarity + Postgres full-text
+            search, and auto-discovers missing repos live from GitHub.
           </p>
 
           {/* Search Form */}
@@ -956,7 +1175,7 @@ export default function App() {
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="e.g. Next.js SaaS starter with Stripe payments, auth, and Postgres..."
+                  placeholder="e.g. anime streaming player, Next.js SaaS starter, Rust game engine..."
                   className="w-full bg-transparent py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none sm:text-base"
                 />
                 {!query && (
@@ -1011,11 +1230,44 @@ export default function App() {
             ))}
           </div>
 
-          {/* Hybrid Filters Row */}
+          {/* Search Mode + Hybrid Filters Row */}
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-zinc-800/80 bg-zinc-950/60 px-4 py-2.5 text-xs">
+            {/* Search Mode Switcher */}
+            <div
+              role="group"
+              aria-label="Search ranking mode"
+              className="inline-flex items-center rounded-xl border border-zinc-800 bg-zinc-900/90 p-0.5"
+            >
+              {SEARCH_MODE_OPTIONS.map((option) => {
+                const active = searchMode === option.value
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    title={option.hint}
+                    onClick={() => {
+                      setSearchMode(option.value)
+                      if (query.trim()) {
+                        runSemanticSearch(query, { mode: option.value })
+                      }
+                    }}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'bg-emerald-500/20 text-emerald-200 shadow-sm'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="hidden h-4 w-px bg-zinc-800 sm:block" />
+
             <div className="flex items-center gap-1.5 text-zinc-400">
               <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="font-medium text-zinc-300">Hybrid Filters:</span>
+              <span className="font-medium text-zinc-300">Filters:</span>
             </div>
 
             <select
@@ -1050,7 +1302,7 @@ export default function App() {
             </select>
 
             <label className="flex items-center gap-2 text-zinc-300">
-              <span>Min Similarity:</span>
+              <span>Min Sim:</span>
               <input
                 type="range"
                 min={50}
@@ -1067,12 +1319,26 @@ export default function App() {
                 onKeyUp={() => {
                   if (query.trim()) runSemanticSearch(query, { thresholdPct: minSimilarity })
                 }}
-                className="w-24 accent-emerald-400"
+                className="w-20 accent-emerald-400 sm:w-24"
               />
               <span className="w-9 font-mono font-semibold text-emerald-300">
                 {minSimilarity}%
               </span>
             </label>
+
+            <button
+              type="button"
+              onClick={() => setAutoDiscoverGithub((prev) => !prev)}
+              title="Automatically query GitHub & embed missing topics into pgvector on the fly"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                autoDiscoverGithub
+                  ? 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Globe className="h-3 w-3" />
+              Auto-Discover GitHub: {autoDiscoverGithub ? 'ON' : 'OFF'}
+            </button>
           </div>
         </section>
 
@@ -1101,27 +1367,51 @@ export default function App() {
 
         {/* 2-Column Main Workspace */}
         <section className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Results List */}
+          {/* Main Left Column: Search Results OR Saved Collections */}
           <div className="lg:col-span-8">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold text-zinc-200">
                   {activeView === 'saved'
-                    ? `Your Saved Collection (${savedRepos.length})`
+                    ? `Saved Collections (${savedItems.length})`
                     : similarTarget
                       ? `Closest Repositories to ${similarTarget.full_name}`
                       : query.trim()
-                        ? `Semantic Matches (${displayedRepos.length})`
+                        ? `${
+                            searchMode === 'hybrid'
+                              ? 'Hybrid RRF'
+                              : searchMode === 'keyword'
+                                ? 'Keyword'
+                                : 'Semantic'
+                          } Matches (${displayedRepos.length})`
                         : `Indexed Repositories (${displayedRepos.length})`}
                 </h2>
-                {latencyMs !== null && activeView === 'search' && (
+                {searchTelemetry && activeView === 'search' && (
                   <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
-                    {latencyMs}ms &bull; pgvector HNSW
+                    {searchTelemetry.latencyMs}ms &bull;{' '}
+                    {searchTelemetry.searchMode === 'hybrid'
+                      ? 'pgvector + FTS RRF'
+                      : searchTelemetry.searchMode === 'keyword'
+                        ? 'Postgres GIN FTS'
+                        : 'pgvector HNSW'}
                   </span>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {activeView === 'search' && query.trim() && !similarTarget && (
+                  <button
+                    type="button"
+                    disabled={searching}
+                    onClick={() => runSemanticSearch(query, { forceGithub: true })}
+                    title="Force query GitHub Search API for fresh repositories matching this prompt"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-200 transition-colors hover:border-cyan-400/60 hover:bg-cyan-500/20 disabled:opacity-50"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    Search GitHub Live
+                  </button>
+                )}
+
                 {activeView === 'search' && (query.trim() || similarTarget) && (
                   <button
                     type="button"
@@ -1150,12 +1440,64 @@ export default function App() {
               </div>
             </div>
 
-            {loadingCatalog ? (
+            {/* Live GitHub Expansion / Rate-Limit Banners */}
+            {activeView === 'search' &&
+              searchTelemetry?.githubExpanded &&
+              (searchTelemetry.newlyIndexedCount ?? 0) > 0 && (
+                <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-cyan-500/35 bg-cyan-500/10 px-4 py-2.5 text-xs text-cyan-100">
+                  <Globe className="h-4 w-4 shrink-0 text-cyan-300" />
+                  <span>
+                    Discovered &amp; embedded{' '}
+                    <strong className="font-semibold text-cyan-200">
+                      {searchTelemetry.newlyIndexedCount}
+                    </strong>{' '}
+                    new{' '}
+                    {searchTelemetry.newlyIndexedCount === 1
+                      ? 'repository'
+                      : 'repositories'}{' '}
+                    live from GitHub into <code className="font-mono">pgvector</code>:{' '}
+                    <span className="font-mono text-cyan-200">
+                      {searchTelemetry.newlyIndexedNames?.join(', ')}
+                    </span>
+                  </span>
+                </div>
+              )}
+
+            {activeView === 'search' && searchTelemetry?.githubRateLimited && (
+              <div className="mb-4 flex items-center gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+                <span>
+                  GitHub Search API rate limit reached temporarily — showing the closest vectors
+                  already indexed in <code className="font-mono">pgvector</code>.
+                </span>
+              </div>
+            )}
+
+            {activeView === 'saved' ? (
+              <Suspense
+                fallback={
+                  <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-800/80 bg-zinc-950/60 py-16 text-zinc-400">
+                    <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
+                    <p className="mt-3 text-sm">Loading your saved collections...</p>
+                  </div>
+                }
+              >
+                <SavedCollectionView
+                  items={savedItems}
+                  onUpdateMeta={handleUpdateSavedMeta}
+                  onRemove={handleToggleSave}
+                  onFindSimilar={(repo) => handleFindSimilar(repo)}
+                  onToggleCompare={handleToggleCompare}
+                  comparedRepoIds={comparedRepoIds}
+                  onExploreSearch={() => setActiveView('search')}
+                />
+              </Suspense>
+            ) : loadingCatalog ? (
               <div className="flex flex-col items-center justify-center rounded-2xl border border-zinc-800/80 bg-zinc-950/60 py-16 text-zinc-400">
                 <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
                 <p className="mt-3 text-sm">Loading indexed GitHub repositories...</p>
               </div>
-            ) : catalogRepos.length === 0 && activeView === 'search' ? (
+            ) : catalogRepos.length === 0 ? (
               <div className="rounded-2xl border border-emerald-500/25 bg-zinc-950/80 p-8 text-center">
                 <Database className="mx-auto h-9 w-9 text-emerald-400" />
                 <h3 className="mt-3 text-base font-semibold text-zinc-100">
@@ -1193,54 +1535,65 @@ export default function App() {
             ) : displayedRepos.length === 0 ? (
               <div className="rounded-2xl border border-zinc-800/80 bg-zinc-950/60 p-8 text-center sm:p-10">
                 <p className="text-sm font-medium text-zinc-200">
-                  {activeView === 'saved'
-                    ? 'You have not saved any repositories yet.'
-                    : 'No repositories matched above that similarity threshold.'}
+                  No repositories matched above that similarity threshold.
                 </p>
                 <p className="mx-auto mt-1 max-w-md text-xs text-zinc-400">
-                  {activeView === 'saved'
-                    ? 'Click Save on any repository card to store it in your personal Supabase collection.'
-                    : 'Try lowering the Min Similarity slider, clearing filters, or indexing a new GitHub repo live.'}
+                  Pull fresh repositories directly from GitHub, lower the Min Similarity slider, or
+                  switch back to Hybrid RRF mode.
                 </p>
-                {activeView === 'search' && (
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                    {query.trim() && minSimilarity > 60 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMinSimilarity(60)
-                          runSemanticSearch(query, { thresholdPct: 60 })
-                        }}
-                        className="rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
-                      >
-                        Lower threshold to 60%
-                      </button>
-                    )}
-                    {(language !== 'All' || minStars > 0) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLanguage('All')
-                          setMinStars(0)
-                          if (query.trim()) {
-                            runSemanticSearch(query, { lang: 'All', starsMin: 0 })
-                          }
-                        }}
-                        className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-600"
-                      >
-                        Reset filters
-                      </button>
-                    )}
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  {query.trim() && (
                     <button
                       type="button"
-                      onClick={() => setIndexModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-emerald-500/40"
+                      disabled={searching}
+                      onClick={() => runSemanticSearch(query, { forceGithub: true })}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/45 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25"
                     >
-                      <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
-                      Index repo from GitHub
+                      <Globe className="h-3.5 w-3.5" />
+                      Search GitHub Live
                     </button>
-                  </div>
-                )}
+                  )}
+                  {query.trim() && minSimilarity > 60 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMinSimilarity(60)
+                        runSemanticSearch(query, { thresholdPct: 60 })
+                      }}
+                      className="rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      Lower threshold to 60%
+                    </button>
+                  )}
+                  {(language !== 'All' || minStars > 0 || searchMode !== 'hybrid') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLanguage('All')
+                        setMinStars(0)
+                        setSearchMode('hybrid')
+                        if (query.trim()) {
+                          runSemanticSearch(query, {
+                            lang: 'All',
+                            starsMin: 0,
+                            mode: 'hybrid',
+                          })
+                        }
+                      }}
+                      className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-zinc-600"
+                    >
+                      Reset filters
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIndexModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-emerald-500/40"
+                  >
+                    <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
+                    Index repo by URL
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
@@ -1255,6 +1608,7 @@ export default function App() {
                       isUpvoted={upvotedIds.has(repo.id)}
                       isCompared={isCompared}
                       compareDisabled={compareRepos.length >= 2 && !isCompared}
+                      isNewlyDiscovered={newlyDiscoveredSet.has(repo.full_name)}
                       activeQuery={similarTarget ? '' : query}
                       referenceRepo={similarTarget}
                       onSelect={() => setSelectedRepoId(repo.id)}
@@ -1279,16 +1633,22 @@ export default function App() {
                 isSearching={searching}
                 selectedRepoId={selectedRepoId}
                 comparedRepoIds={comparedRepoIds}
+                telemetry={searchTelemetry}
                 onSelectRepo={(repo) => setSelectedRepoId(repo.id)}
+                onFocusCard={handleFocusCard}
+                onFindSimilar={handleFindSimilar}
+                onToggleCompare={handleToggleCompare}
               />
 
-              <LivePulseSidebar
-                onlineCount={onlineCount}
-                recentSearches={recentSearches}
-                recentRepos={recentIndexedRepos}
-                onRunQuery={(q) => runSemanticSearch(q)}
-                onSelectRepo={(repo) => handleFindSimilar(repo)}
-              />
+              <Suspense fallback={null}>
+                <LivePulseSidebar
+                  onlineCount={onlineCount}
+                  recentSearches={recentSearches}
+                  recentRepos={recentIndexedRepos}
+                  onRunQuery={(q) => runSemanticSearch(q)}
+                  onSelectRepo={(repo) => handleFindSimilar(repo)}
+                />
+              </Suspense>
             </div>
           </aside>
         </section>
@@ -1307,79 +1667,99 @@ export default function App() {
         onOpenCompare={openCompareModal}
       />
 
-      {/* Modals */}
-      <IndexRepoModal
-        open={indexModalOpen}
-        onClose={() => setIndexModalOpen(false)}
-        onIndexed={(repo, similar) => {
-          setCatalogRepos((prev) => [repo, ...prev.filter((r) => r.id !== repo.id)])
-          setSimilarTarget(repo)
-          setQuery('')
-          setResults(similar.length > 0 ? similar : [repo])
-          setActiveQueryLabel(`Similar to ${repo.full_name}`)
-          setSelectedRepoId(similar[0]?.id ?? repo.id)
-          syncUrlParams({ mode: 'similar', repo: repo.full_name })
-          showToast(`Indexed ${repo.full_name} into pgvector!`)
-        }}
-      />
+      {/* Lazy-Loaded Modals */}
+      <Suspense fallback={null}>
+        {indexModalOpen && (
+          <IndexRepoModal
+            open={indexModalOpen}
+            onClose={() => setIndexModalOpen(false)}
+            onIndexed={(repo, similar) => {
+              setCatalogRepos((prev) => [repo, ...prev.filter((r) => r.id !== repo.id)])
+              setSimilarTarget(repo)
+              setQuery('')
+              setResults(similar.length > 0 ? similar : [repo])
+              setActiveQueryLabel(`Similar to ${repo.full_name}`)
+              setSelectedRepoId(similar[0]?.id ?? repo.id)
+              setSearchTelemetry(null)
+              syncUrlParams({ mode: 'similar', repo: repo.full_name })
+              showToast(`Indexed ${repo.full_name} into pgvector!`)
+            }}
+          />
+        )}
 
-      <AuthModal
-        open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={() => showToast('Authenticated with Supabase Auth!')}
-      />
+        {authModalOpen && (
+          <AuthModal
+            open={authModalOpen}
+            onClose={() => setAuthModalOpen(false)}
+            onAuthenticated={() => showToast('Authenticated with Supabase Auth!')}
+          />
+        )}
 
-      <CompareReposModal
-        open={compareModalOpen}
-        repoA={compareRepos[0] ?? null}
-        repoB={compareRepos[1] ?? null}
-        allRepos={allKnownRepos}
-        onChangeRepoA={(nextA) => {
-          const second = compareRepos[1]
-          if (second) {
-            const pair = normalizeComparePair(nextA, second)
-            setCompareRepos(pair)
-            syncUrlParams({ compare: pair })
-          } else {
-            setCompareRepos([nextA])
-          }
-        }}
-        onChangeRepoB={(nextB) => {
-          const first = compareRepos[0]
-          if (first) {
-            const pair = normalizeComparePair(first, nextB)
-            setCompareRepos(pair)
-            syncUrlParams({ compare: pair })
-          }
-        }}
-        onSwap={() => {
-          if (compareRepos.length === 2) {
-            const pair = normalizeComparePair(compareRepos[1], compareRepos[0])
-            setCompareRepos(pair)
-            syncUrlParams({ compare: pair })
-          }
-        }}
-        onClose={() => {
-          setCompareModalOpen(false)
-          syncUrlParams({ compare: null })
-        }}
-        onCopyLink={() => handleCopyShareLink('Shareable 1v1 comparison link copied!')}
-        onTopicClick={(topic) => {
-          setCompareModalOpen(false)
-          syncUrlParams({ compare: null })
-          runSemanticSearch(`repositories for ${topic}`)
-        }}
-      />
+        {compareModalOpen && (
+          <CompareReposModal
+            open={compareModalOpen}
+            repoA={compareRepos[0] ?? null}
+            repoB={compareRepos[1] ?? null}
+            allRepos={allKnownRepos}
+            onChangeRepoA={(nextA) => {
+              const second = compareRepos[1]
+              if (second) {
+                const pair = normalizeComparePair(nextA, second)
+                setCompareRepos(pair)
+                syncUrlParams({ compare: pair })
+              } else {
+                setCompareRepos([nextA])
+              }
+            }}
+            onChangeRepoB={(nextB) => {
+              const first = compareRepos[0]
+              if (first) {
+                const pair = normalizeComparePair(first, nextB)
+                setCompareRepos(pair)
+                syncUrlParams({ compare: pair })
+              }
+            }}
+            onSwap={() => {
+              if (compareRepos.length === 2) {
+                const pair = normalizeComparePair(compareRepos[1], compareRepos[0])
+                setCompareRepos(pair)
+                syncUrlParams({ compare: pair })
+              }
+            }}
+            onClose={() => {
+              setCompareModalOpen(false)
+              syncUrlParams({ compare: null })
+            }}
+            onCopyLink={() => handleCopyShareLink('Shareable 1v1 comparison link copied!')}
+            onTopicClick={(topic) => {
+              setCompareModalOpen(false)
+              syncUrlParams({ compare: null })
+              runSemanticSearch(`repositories for ${topic}`)
+            }}
+          />
+        )}
 
-      <DemoQrModal
-        open={demoQrModalOpen}
-        onlineCount={onlineCount}
-        indexedCount={catalogRepos.length}
-        recentRepos={recentIndexedRepos}
-        onClose={() => setDemoQrModalOpen(false)}
-        onOpenIndexModal={() => setIndexModalOpen(true)}
-        onSelectRepo={(repo) => handleFindSimilar(repo)}
-      />
+        {demoQrModalOpen && (
+          <DemoQrModal
+            open={demoQrModalOpen}
+            onlineCount={onlineCount}
+            indexedCount={catalogRepos.length}
+            recentRepos={recentIndexedRepos}
+            onClose={() => setDemoQrModalOpen(false)}
+            onOpenIndexModal={() => setIndexModalOpen(true)}
+            onSelectRepo={(repo) => handleFindSimilar(repo)}
+          />
+        )}
+
+        {mcpModalOpen && (
+          <McpModal
+            open={mcpModalOpen}
+            defaultRepo={similarTarget?.full_name || results[0]?.full_name || 'midday-ai/midday'}
+            defaultQuery={query || undefined}
+            onClose={() => setMcpModalOpen(false)}
+          />
+        )}
+      </Suspense>
 
       {/* Live Toast */}
       {toast && (

@@ -6,30 +6,33 @@
 
 ---
 
-## 1. Current State (V2 — Verified & Ready for Production Deploy)
+## 1. Current State (V3 — Hybrid RRF, Live GitHub Auto-Discovery & Production Deploy)
 
 ### Supabase Backend (`reporadar` · `us-east-1`)
 - **Project Ref:** `ufyisopiajsapkiaftli`
-- **Database + `pgvector` (384d HNSW cosine index) + RLS:**
+- **Database + `pgvector` (384d HNSW cosine index) + FTS (`GIN`) + RLS:**
   - Migration files:
     - `supabase/migrations/20261210161500_init_reporadar.sql`
     - `supabase/migrations/20261210162500_revoke_trigger_fn_execute.sql`
     - `supabase/migrations/20261210164339_v2_compare_rpc_and_indexes.sql`
+    - `supabase/migrations/20261210170620_v3_hybrid_fts_rrf_search.sql`
+    - `supabase/migrations/20261210170957_v3_fts_simple_boost.sql`
   - Tables (all with RLS enabled):
-    - `public.repositories` — GitHub metadata, README excerpt, topics, stars, `upvotes_count`, `embedding extensions.vector(384)`, plus covering index `idx_repositories_indexed_by`.
-    - `public.saved_repositories` — per-user bookmarked repos protected by `(select auth.uid()) = user_id` RLS.
+    - `public.repositories` — GitHub metadata, README excerpt, topics, stars, `upvotes_count`, `embedding extensions.vector(384)`, trigger-maintained `fts tsvector` + GIN index `idx_repositories_fts`, plus covering index `idx_repositories_indexed_by`.
+    - `public.saved_repositories` — per-user bookmarked repos with `collection_name` and `note`, protected by `(select auth.uid()) = user_id` RLS (`SELECT`/`INSERT`/`UPDATE`/`DELETE`).
     - `public.repo_upvotes` — per-user upvotes synced to `repositories.upvotes_count` via hardened trigger `handle_repo_upvote_change()`.
     - `public.search_logs` — live feed of recent semantic searches.
   - Postgres RPCs (`SECURITY INVOKER`):
     - `public.match_repositories(query_embedding, match_threshold, match_count, filter_language, min_stars)`
+    - `public.hybrid_search_repositories(query_text, query_embedding, match_threshold, match_count, filter_language, min_stars, search_mode, rrf_k)`
     - `public.find_similar_repositories(target_repo_id, match_count)`
     - `public.compare_repositories(repo_a_id, repo_b_id)`
 - **Supabase Edge Functions (deployed with `--no-verify-jwt`, zero external AI API keys):**
-  - `supabase/functions/_shared/embed.ts` — native `new Supabase.ai.Session('gte-small')` (`mean_pool: true, normalize: true`) + GitHub URL parser + Markdown cleaner.
-  - `supabase/functions/semantic-search` — embeds natural-language query, runs `match_repositories`, optionally logs to `search_logs` (`logSearch !== false`), returns ranked matches + latency.
-  - `supabase/functions/index-repo` — fetches live repo metadata & README from GitHub API, embeds with `gte-small`, upserts to `repositories` (broadcasting via Realtime), returns repo + top similar neighbors.
+  - `supabase/functions/_shared/embed.ts` — native `new Supabase.ai.Session('gte-small')` (`mean_pool: true, normalize: true`), GitHub URL parser, Markdown cleaner, and `buildGitHubSearchQuery()` for live GitHub fallback queries.
+  - `supabase/functions/semantic-search` — embeds natural-language query, runs `hybrid_search_repositories` (`hybrid` RRF / `semantic` / `keyword`), automatically discovers & embeds up to 5 missing GitHub repos live when local DB coverage is low (e.g., `"anime"`), logs optionally (`logSearch !== false`), and returns latency breakdown + 8-dim vector preview.
+  - `supabase/functions/index-repo` — 15-minute DB cache + GitHub rate-limit (`403`/`429`) fallback + live README & metadata embedding via `gte-small`.
   - `supabase/functions/seed-repos` — batched (10 repos/call) seeder for 60 curated real open-source repositories across Web/SaaS, AI/ML, Mobile, DevOps/K8s, Security, and GameDev.
-  - **Current seeded count:** 61 real repositories indexed in production (60 curated + `Tokioh/reporadar` indexed live from GitHub API, 100% embedded).
+  - **Current indexed count:** 66+ real repositories indexed in production (60 curated + `Tokioh/reporadar` + live auto-discovered GitHub repos, 100% embedded + FTS indexed).
 - **Supabase Auth:**
   - `enable_anonymous_sign_ins = true` pushed to production (`supabase/config.toml`).
   - Supports 1-click Anonymous Guest sessions + Email/Password sign-up/sign-in.
@@ -38,12 +41,14 @@
   - Postgres Changes on `public.repositories` (live newly indexed repos + upvote counts) and `public.search_logs` (live community search stream).
 
 ### Frontend (`Vite + React 19 + TypeScript + Tailwind CSS v4`)
-- `index.html` — Title, meta description, OpenGraph metadata, and inline SVG radar favicon (ready for Builder Day preview capture).
+- `index.html` & `public/` — Title, OpenGraph (`og:image` `1200x630`), `twitter:card`, and custom `/favicon.svg` radar icon.
+- `vite.config.ts` — Vendor manual chunks (`supabase`, `icons`) paired with `React.lazy` route/modal code-splitting.
 - `src/lib/supabase.ts` — Supabase JS client using `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (stored locally in `.env.local`, gitignored).
 - `src/lib/matchSignals.ts` — Pure query/reference token extraction, "Why it matched" signal detection (topics, keywords, semantic bridge), and safe text highlighting.
-- `src/App.tsx` — First-3-seconds auto-showcase query, shareable URL state (`?q=`, `?repo=`, `?compare=`, `?action=index`), dynamic language filter, keyboard shortcuts (`/` & `Esc`), 2-column workspace, saved collection view, Auth & Realtime hooks.
-- `src/components/VectorRadar.tsx` — Interactive orbital SVG radar plotting cosine proximity from center query/reference node, smooth coordinate transitions, search pulse ring, and compared-repo halos.
-- `src/components/RepoCard.tsx` — Repository card with similarity % badge & bar, "Why it matched" signals, keyword highlighting, expandable README excerpt drawer, Compare toggle, Find Similar, Upvote, Save, and GitHub link.
+- `src/App.tsx` — First-3-seconds auto-showcase query, `Hybrid RRF` / `Semantic` / `Keyword` mode switcher, `Auto-Discover GitHub` toggle + `Search GitHub Live` button, shareable URL state (`?q=`, `?mode=`, `?repo=`, `?compare=`, `?action=index`), dynamic language filter, keyboard shortcuts (`/` & `Esc`), Auth & Realtime hooks.
+- `src/components/VectorRadar.tsx` — Ecosystem-sector orbital SVG radar (`Web & JS`, `AI & Data`, `Systems`, `Apps & Infra`), click-to-scroll + footer quick actions, and collapsible **Inspect 384d Vector** diagnostic drawer.
+- `src/components/RepoCard.tsx` — Repository card with similarity % badge & bar, `LIVE GITHUB` / `Hybrid RRF` badges, "Why it matched" signals, keyword highlighting, expandable README excerpt drawer, Compare toggle, Find Similar, Upvote, Save, and GitHub link.
+- `src/components/SavedCollectionView.tsx` — Named saved collections with inline collection & note editing (persisted via RLS `UPDATE`), preset tags, and 1-click Markdown / `git clone` stack export.
 - `src/components/CompareReposModal.tsx` & `src/components/CompareTray.tsx` — Persistent comparison tray + 1 vs 1 Vector Comparator modal powered by `compare_repositories` RPC (cosine gauge, metrics, Topic Venn breakdown).
 - `src/components/DemoQrModal.tsx` — Live Demo QR modal generating scannable local QR codes (`?action=index` or current view) with live Realtime counters.
 - `src/components/IndexRepoModal.tsx` — Live GitHub URL / `owner/repo` indexer modal with categorized ecosystem quick presets.
@@ -77,6 +82,7 @@
 ### P3 — Polish & Demo Readiness
 - [x] Verify responsive mobile UX (compact header, stacked forms, responsive radar/comparator/QR modals).
 - [x] Add crisp empty/error states (1-click recovery actions + dismissible errors), keyboard shortcuts (`/` to focus search, `Esc` to close modals/blur search), smooth radar transitions, and real-star catalog view without fake `50% match`.
+- [x] **V3 Upgrades:** Live GitHub auto-discovery + `Search GitHub Live` for any out-of-DB query (e.g., `"anime"`), true Hybrid RRF (`pgvector` + `tsvector` GIN) with `Hybrid RRF` / `Semantic` / `Keyword` mode switcher, `index-repo` 15-min cache & rate-limit resilience, radar ecosystem sectors + `Inspect 384d Vector` drawer, named Saved Collections + notes + Markdown/`git clone` export, `1200x630` `og-image.png` + `twitter:card`, and `React.lazy` + vendor code-splitting.
 - [x] Keep `bun run build` and `bun run lint` passing with **0 errors and 0 warnings** before every push.
 
 ---

@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "reporadar": {
+      "url": "https://ufyisopiajsapkiaftli.supabase.co/functions/v1/mcp"
+    }
+  }
+}

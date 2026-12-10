@@ -17,6 +17,30 @@ export interface Repository {
   upvotes_count: number
   created_at: string
   similarity?: number
+  fts_rank?: number
+  rrf_score?: number
+}
+
+export type SearchMode = 'hybrid' | 'semantic' | 'keyword'
+
+export interface SearchTelemetry {
+  searchMode: SearchMode
+  latencyMs: number
+  embedLatencyMs?: number
+  dbLatencyMs?: number
+  dimensions?: number
+  queryVectorPreview?: number[]
+  githubExpanded?: boolean
+  newlyIndexedCount?: number
+  newlyIndexedNames?: string[]
+  githubRateLimited?: boolean
+}
+
+export interface SavedRepoItem extends Repository {
+  saved_id: string
+  collection_name: string
+  note: string
+  saved_at: string
 }
 
 export interface SearchLog {

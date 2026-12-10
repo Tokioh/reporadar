@@ -26,6 +26,7 @@ export interface RepoCardProps {
   isUpvoted: boolean
   isCompared?: boolean
   compareDisabled?: boolean
+  isNewlyDiscovered?: boolean
   activeQuery?: string
   referenceRepo?: Repository | null
   onSelect: () => void
@@ -90,6 +91,7 @@ export function RepoCard({
   isUpvoted,
   isCompared = false,
   compareDisabled = false,
+  isNewlyDiscovered = false,
   activeQuery,
   referenceRepo,
   onSelect,
@@ -102,6 +104,7 @@ export function RepoCard({
   const [showReadme, setShowReadme] = useState(false)
 
   const hasSim = typeof repo.similarity === 'number'
+  const hasHybridFts = typeof repo.fts_rank === 'number' && repo.fts_rank > 0
   const simPct = hasSim
     ? Math.max(1, Math.min(99, Math.round((repo.similarity ?? 0) * 100)))
     : null
@@ -143,8 +146,9 @@ export function RepoCard({
 
   return (
     <article
+      id={`repo-card-${repo.id}`}
       onClick={onSelect}
-      className={`group relative cursor-pointer rounded-2xl border p-4 transition-all duration-200 ${
+      className={`group relative cursor-pointer scroll-mt-24 rounded-2xl border p-4 transition-all duration-200 ${
         isSelected
           ? 'border-emerald-400/60 bg-emerald-950/20 shadow-[0_0_28px_-8px_rgba(62,207,142,0.35)]'
           : 'border-zinc-800/90 bg-zinc-950/70 hover:border-zinc-700 hover:bg-zinc-900/70'
@@ -203,13 +207,21 @@ export function RepoCard({
           </div>
         </div>
 
-        {simPct !== null && (
-          <div className="shrink-0 text-right">
-            <span
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-xs font-bold ${badgeClass}`}
-            >
-              {simPct}% match
-            </span>
+        {(isNewlyDiscovered || simPct !== null) && (
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 text-right">
+            {isNewlyDiscovered && (
+              <span className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-cyan-200">
+                <span className="h-1.5 w-1.5 rounded-full bg-cyan-300" />
+                LIVE GITHUB
+              </span>
+            )}
+            {simPct !== null && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-xs font-bold ${badgeClass}`}
+              >
+                {simPct}% match
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -232,6 +244,14 @@ export function RepoCard({
               <Sparkles className="h-3 w-3 shrink-0 text-cyan-300" />
               Conceptual Vector Match
             </span>
+            {hasHybridFts && (
+              <span
+                title="Vector + FTS"
+                className="inline-flex items-center gap-1 rounded border border-teal-500/35 bg-teal-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-teal-200"
+              >
+                Hybrid RRF <span className="text-teal-300/75">(Vector + FTS)</span>
+              </span>
+            )}
             <span className="text-zinc-300">
               Semantic alignment without exact keyword overlap
             </span>
@@ -242,6 +262,14 @@ export function RepoCard({
               <Sparkles className="h-3 w-3 shrink-0 text-emerald-400" />
               Why it matched:
             </span>
+            {hasHybridFts && (
+              <span
+                title="Vector + FTS"
+                className="inline-flex items-center gap-1 rounded border border-teal-500/35 bg-teal-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-teal-200"
+              >
+                Hybrid RRF <span className="text-teal-300/75">(Vector + FTS)</span>
+              </span>
+            )}
             {signals.matchedTopics.slice(0, 3).map((topic) => (
               <span
                 key={`signal-topic-${topic}`}

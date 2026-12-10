@@ -78,3 +78,98 @@ export function cleanMarkdownExcerpt(md: string): string {
     .trim()
     .slice(0, 900)
 }
+
+const GITHUB_SEARCH_STOP_WORDS = new Set([
+  'the',
+  'and',
+  'with',
+  'for',
+  'in',
+  'a',
+  'an',
+  'to',
+  'of',
+  'or',
+  'on',
+  'by',
+  'is',
+  'are',
+  'that',
+  'this',
+  'build',
+  'want',
+  'app',
+  'apps',
+  'repo',
+  'repos',
+  'repositories',
+  'open',
+  'source',
+  'using',
+  'from',
+  'into',
+  'your',
+  'para',
+  'con',
+  'una',
+  'uno',
+  'los',
+  'las',
+  'ver',
+  'buscar',
+  'hacer',
+  'crear',
+  'que',
+  'como',
+  'por',
+  'del',
+  'en',
+  'de',
+])
+
+/**
+ * Builds concise primary and fallback GitHub search queries from natural-language input.
+ */
+export function buildGitHubSearchQuery(
+  rawQuery: string,
+  language?: string | null,
+  minStars?: number
+): { primary: string; fallback: string } {
+  const normalized = rawQuery
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+
+  const rawTokens = normalized.match(/[a-z0-9+#-]+/g) ?? []
+  const seen = new Set<string>()
+  const meaningful: string[] = []
+
+  for (const raw of rawTokens) {
+    const token = raw.replace(/^-+|-+$/g, '')
+    if (!token || !/[a-z0-9]/.test(token)) continue
+    if (GITHUB_SEARCH_STOP_WORDS.has(token)) continue
+    if (!seen.has(token)) {
+      seen.add(token)
+      meaningful.push(token)
+    }
+  }
+
+  const trimmedRaw = rawQuery.trim()
+  const primaryBase = meaningful.length > 0 ? meaningful.slice(0, 4).join(' ') : trimmedRaw
+  const fallbackBase = meaningful.length > 0 ? meaningful.slice(0, 2).join(' ') : trimmedRaw
+
+  const qualifiers: string[] = []
+  const trimmedLang = typeof language === 'string' ? language.trim() : ''
+  if (trimmedLang) {
+    qualifiers.push(/\s/.test(trimmedLang) ? `language:"${trimmedLang}"` : `language:${trimmedLang}`)
+  }
+  if (typeof minStars === 'number' && Number.isFinite(minStars) && minStars > 0) {
+    qualifiers.push(`stars:>=${Math.floor(minStars)}`)
+  }
+
+  const suffix = qualifiers.length > 0 ? ` ${qualifiers.join(' ')}` : ''
+  return {
+    primary: `${primaryBase}${suffix}`.trim(),
+    fallback: `${fallbackBase}${suffix}`.trim(),
+  }
+}
